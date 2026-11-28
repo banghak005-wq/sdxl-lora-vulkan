@@ -1,4 +1,4 @@
-// sdxl_lora_server (v0.4): GPU 작업 큐 웹서버
+// sdxl_lora_server (v0.5): GPU 작업 큐 웹서버
 //
 // 작업(캐시 만들기 / LoRA 학습 / 이미지 생성)을 여러 개 넣어 두면 한 번에 하나씩 차례로 실행한다.
 // GPU 메모리 때문에 동시 실행은 하지 않는다. 각 작업은 별도 프로세스 그룹으로 실행되므로 끝나거나 중지되면
@@ -182,9 +182,31 @@ static std::string safe_name(const std::string & s) {
     return o.empty() ? "job" : o;
 }
 
+// 캐시 크기: size(정사각형, 기본 512), width/height(v0.5, 0이거나 없으면 size). check면 범위·64의 배수 검사
+static void cache_dims(const json & p, int & W, int & H, bool check) {
+    const double size = num(p, "size", 512), w = num(p, "width", 0), h = num(p, "height", 0);
+    const double ww = w > 0 ? w : size, hh = h > 0 ? h : size;
+    if (check) {
+        check_range("width", ww, 256, 1536);
+        check_range("height", hh, 256, 1536);
+        if (((int) ww) % 64 || ((int) hh) % 64 || ww != (int) ww || hh != (int) hh) throw std::runtime_error("size/width/height는 64의 배수");
+    }
+    W = (int) ww;
+    H = (int) hh;
+}
+
+// 캐시 기본 폴더: cache/<사진 폴더 이름>_<크기> (정사각형은 v0.4와 같은 _512, 직사각형은 _768x512)
+static std::string cache_default_dst(const json & p) {
+    int W, H;
+    cache_dims(p, W, H, false);
+    return "cache/" + safe_name(fs::path(str(p, "src")).filename().string()) + "_" +
+           (W == H ? std::to_string(W) : std::to_string(W) + "x" + std::to_string(H));
+}
+
 // 학습 데이터 캐시용 sd.cpp DGL 스크립트 작성 (tools/make_cache.py를 C++로 옮긴 것. 같은 스크립트를 만든다)
-// 이미지 → 가운데 정사각형 자르기 → size로 bicubic+antialias 축소 → VAE 잠재값, 캡션 → crossattn/vector (.npy)
-static std::string write_cache_script(const std::string & src, const std::string & dst, int size, const std::string & caption,
+// 이미지 → 가운데를 목표 비율 W:H로 가장 크게 자르기 → W×H로 bicubic+antialias 축소 → VAE 잠재값, 캡션 → crossattn/vector (.npy)
+// (v0.5: W≠H 직사각형. W=H면 v0.4의 정사각형 자르기와 같은 결과)
+static std::string write_cache_script(const std::string & src, const std::string & dst, int W, int H, const std::string & caption,
                                       const std::string & prefix, bool vae_cpu) {
     auto q = [](const std::string & s) { return json(s).dump(-1, ' ', true); };  // JSON 문자열 리터럴 (비ASCII는 \uXXXX, 파이썬 json.dumps와 같음)
     static const std::set<std::string> exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp"};
@@ -220,15 +242,17 @@ static std::string write_cache_script(const std::string & src, const std::string
     }
     std::ostringstream o;
     o << "# version: 0.0.0\n# sdxl_lora_server가 생성 (손으로 고치지 말 것)\n\n"
-      << "fn prep(path, size) {\n"
+      << "# image::load = U8 [채널, 너비, 높이] -> axes [1, 2] = (너비, 높이). 목표 비율 W:H로 가운데를 가장 크게 자른다\n"
+      << "fn prep(path, W, H) {\n"
       << "    img = image::load(path)\n"
       << "    w = tensor::shape(img)[1]\n"
       << "    h = tensor::shape(img)[2]\n"
-      << "    side = math::min(w, h)\n"
-      << "    x0 = math::floor(math::div(math::sub(w, side), 2))\n"
-      << "    y0 = math::floor(math::div(math::sub(h, side), 2))\n"
-      << "    sq = tensor::crop(img, axes = [1, 2], start = [x0, y0], size = [side, side])\n"
-      << "    return tensor::interpolate(sq, axes = [1, 2], size = [size, size], mode = \"bicubic\", antialias = true)\n"
+      << "    cw = math::min(w, math::floor(math::div(math::mul(h, W), H)))\n"
+      << "    ch = math::min(h, math::floor(math::div(math::mul(w, H), W)))\n"
+      << "    x0 = math::floor(math::div(math::sub(w, cw), 2))\n"
+      << "    y0 = math::floor(math::div(math::sub(h, ch), 2))\n"
+      << "    sq = tensor::crop(img, axes = [1, 2], start = [x0, y0], size = [cw, ch])\n"
+      << "    return tensor::interpolate(sq, axes = [1, 2], size = [W, H], mode = \"bicubic\", antialias = true)\n"
       << "}\n\n"
       << "fn main() {\n"
       << "    text = load_text_encoder(" << q(root_path(g_cfg.model)) << ", family = \"sdxl\", backend = \"cpu\")\n"
@@ -237,12 +261,12 @@ static std::string write_cache_script(const std::string & src, const std::string
       << "    rng = make_rng(\"cuda\", seed = 0)\n";
     for (size_t i = 0; i < items.size(); i++) {
         const std::string out = (fs::path(dst) / items[i].name).string();
-        o << "    px" << i << " = prep(" << q(items[i].path) << ", " << size << ")\n"
+        o << "    px" << i << " = prep(" << q(items[i].path) << ", " << W << ", " << H << ")\n"
           << "    image::save(" << q(out + ".check.png") << ", px" << i << ")\n"
           << "    lat" << i << " = vae_to_unet_latents(vae, vae_encode(vae, image::to_f32(px" << i
           << ", channels = 3), rng = rng, posterior = \"mode\"))\n"
           << "    tensor::save(" << q(out + ".latent.npy") << ", lat" << i << ")\n"
-          << "    c" << i << " = encode_prompt(text, " << q(items[i].cap) << ", width = " << size << ", height = " << size << ")\n"
+          << "    c" << i << " = encode_prompt(text, " << q(items[i].cap) << ", width = " << W << ", height = " << H << ")\n"
           << "    tensor::save(" << q(out + ".crossattn.npy") << ", c" << i << ".crossattn)\n"
           << "    tensor::save(" << q(out + ".vector.npy") << ", c" << i << ".vector)\n";
     }
@@ -315,11 +339,13 @@ static std::vector<std::string> build_args(const Job & j, std::vector<std::pair<
         if (g_cfg.sd_cli.empty()) throw std::runtime_error("서버에 --sd-cli가 설정되지 않아 캐시를 만들 수 없음");
         const std::string src = need_path(p, "src", "", true);
         if (!fs::is_directory(src)) throw std::runtime_error("src: 이미지 폴더가 아님");
-        const double size = num(p, "size", 512);
-        check_range("size", size, 256, 1536);
-        if (((int) size) % 64) throw std::runtime_error("size는 64의 배수");
-        const std::string dst = need_path(p, "dst", "cache/" + safe_name(fs::path(src).filename().string()) + "_" + fmt("%.0f", size), false);
-        const std::string script = write_cache_script(src, dst, (int) size, str(p, "caption"), str(p, "prefix"), str(p, "vae_backend") == "cpu");
+        int W, H;
+        cache_dims(p, W, H, true);
+        const std::string dst = need_path(p, "dst", cache_default_dst(p), false);
+        // vae_backend: "cpu" | "vulkan" | 그 밖(자동). 자동은 512x512 픽셀을 넘으면 CPU (v0.5: 512x1024 Vulkan VAE 인코드가 GPU 리셋(device lost)을 냄)
+        const std::string vb = str(p, "vae_backend");
+        const bool vae_cpu = vb == "cpu" || (vb != "vulkan" && (long) W * H > 512L * 512);
+        const std::string script = write_cache_script(src, dst, W, H, str(p, "caption"), str(p, "prefix"), vae_cpu);
         a = {g_cfg.sd_cli, "-M", "dgl", "--script", script, "-t", std::to_string(g_cfg.threads > 0 ? (unsigned) g_cfg.threads : std::max(1u, std::thread::hardware_concurrency()))};
     } else {
         throw std::runtime_error("type: cache | train | generate");
@@ -354,6 +380,8 @@ static void validate(const std::string & type, const json & p) {
         if (str(p, "src").empty()) throw std::runtime_error("src(이미지 폴더)가 필요함");
         if (g_cfg.sd_cli.empty()) throw std::runtime_error("서버에 --sd-cli가 설정되지 않음");
         for (auto k : {"src", "dst"}) chk(k);
+        int W, H;
+        cache_dims(p, W, H, true);
     } else {
         throw std::runtime_error("type: cache | train | generate");
     }
@@ -542,9 +570,7 @@ static json outputs(const Job & j) {
             }
         } else if (j.type == "cache") {
             fs::path dst;
-            const std::string src = str(j.params, "src");
-            const std::string def = "cache/" + safe_name(fs::path(src).filename().string()) + "_" + fmt("%.0f", num(j.params, "size", 512));
-            if (resolve_in_root(str(j.params, "dst", def), dst) && fs::is_directory(dst)) {
+            if (resolve_in_root(str(j.params, "dst", cache_default_dst(j.params)), dst) && fs::is_directory(dst)) {
                 o.push_back({{"path", rel_to_root(dst)}, {"kind", "cache"}});
                 for (auto & e : fs::directory_iterator(dst))
                     if (e.path().string().size() > 10 && e.path().string().rfind(".check.png") == e.path().string().size() - 10)
@@ -583,8 +609,7 @@ static int delete_job_files(const Job & j) {
         }
     } else if (j.type == "cache") {
         fs::path dst;
-        const std::string def = "cache/" + safe_name(fs::path(str(j.params, "src")).filename().string()) + "_" + fmt("%.0f", num(j.params, "size", 512));
-        if (resolve_in_root(str(j.params, "dst", def), dst) && fs::is_directory(dst, ec)) {
+        if (resolve_in_root(str(j.params, "dst", cache_default_dst(j.params)), dst) && fs::is_directory(dst, ec)) {
             static const std::vector<std::string> suf = {".latent.npy", ".crossattn.npy", ".vector.npy", ".check.png"};
             std::vector<fs::path> rm;
             for (auto & e : fs::directory_iterator(dst, ec)) {
@@ -879,7 +904,7 @@ int main(int argc, char ** argv) {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) { res.set_content(PAGE, "text/html; charset=utf-8"); });
     } else if (g_cfg.ui == "off") {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) {
-            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.4"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
+            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.5"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
                              {"api", {"GET /api/config", "GET /api/jobs", "POST /api/jobs", "GET /api/jobs/<id>", "GET /api/jobs/<id>/log",
                                       "POST /api/jobs/<id>/cancel|kill|move|remove", "POST /api/jobs/remove-many",
                                       "POST /api/queue/cancel-all|pause|resume", "GET /api/list", "GET /files/<path>"}}});
@@ -1064,7 +1089,7 @@ int main(int argc, char ** argv) {
         res.set_content(id ? read_tail(job_dir(id) / "log.txt", 8u << 20) : "", "text/plain; charset=utf-8");
     });
 
-    printf("sdxl_lora_server v0.4: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
+    printf("sdxl_lora_server v0.5: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
     printf("  웹 화면 %s%s\n", g_cfg.ui == "builtin" ? "내장" : g_cfg.ui == "off" ? "끔 (API만)" : g_cfg.ui.c_str(),
            g_cfg.cors.empty() ? "" : ("  CORS 허용: " + g_cfg.cors).c_str());
     printf("  학습기 %s\n  sd-cli %s\n  tools %s\n  guard %s (합계 한도 %d MiB)  인증 %s\n", g_cfg.cli.c_str(),

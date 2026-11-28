@@ -1,14 +1,16 @@
 > ⚠️ **이 문서는 AI(코딩 에이전트/LLM)가 읽고 이 저장소를 설명·수정하도록 쓴 것이다. 사람이 읽으라고 쓴 문서가 아니다.** 압축된 서술, 내부 용어, 파일·함수 이름 위주라 사람에게는 읽기 불편할 수 있다. 사람은 README.md(영어) / README.ko.md(한국어)를 볼 것.
 
-# for_ai.md — SDXL LoRA 학습 on Vulkan v0.4
+# for_ai.md — SDXL LoRA 학습 on Vulkan v0.5
 
+> v0.5 = v0.4 + **직사각형(비율) 학습**: 캐시 `--width/--height`(make_cache.py·서버 `write_cache_script` 두 곳, 웹 폼·"한 번에" 탭), 목표 비율로 가운데 자르기 + SDXL 크기 조건에 실제 W·H, `--mem-plan WxH`, `eval_prompt.sh` 크기 `WxH`, `ref_unet.dgl` `lw/lh`, `ref_tiny_unet.py --height`, VAE 자동 CPU(512² 픽셀 초과). 학습기 학습 경로·ggml은 v0.4와 같음(원래 H·W를 따로 다룸). 정사각형 캐시는 v0.4와 비트 일치. 바뀐 곳: 1.1, 1.8, 1.10, 1.13, 1.14, 1.15, 1.16, 1.18, 2.15
+>
 > v0.4 = v0.3 + **작업 큐 웹서버**(캐시·학습·생성을 한 큐로 차례 실행, 프로세스 그룹 단위 중지·강제 종료, 재시작에 남는 큐, `--token auto` 임시 토큰, 끝난 작업 선택 삭제, 캐시 DGL 작성을 C++로 옮겨 서버에 파이썬 불필요). 학습기·ggml은 v0.3과 같음. 바뀐 곳: 1.3, 1.15, 2.14
 >
 > v0.3 = v0.2 + **fp16 행렬곱 학습용 손실 스케일링**(`--loss-scale`, fp16이면 자동 dynamic) + `SDXL_NAN_DEBUG`가 역전파 노드까지 검사 + 서버 `loss_scale` 키. f32(`GGML_VK_DISABLE_F16=1`) 학습은 v0.2와 비트 단위로 같음. 바뀐 곳: 1.5, 1.7, 1.8, 1.9, 1.10, 1.13, 1.15, 1.18, 2.13
 >
 > v0.2 = v0.1 + **합성곱 LoRA(LoCon, `--conv-rank`)** + guard 측정 수정(cgroup 장부, 1.16/2.12). 옵션을 안 쓰면 v0.1과 비트 단위로 같은 학습. 바뀐 곳: 1.1, 1.4, 1.5, 1.8, 1.10, 1.13, 1.14, 1.15, 1.18, 1.19, 2.12
 
-> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
+> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로, v0.4 시절 `verification/logs/v04_*`는 `verification/v0.4/logs/`로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
 
 구성: **1부 최종 설계도**(현재 코드가 무엇을 어떻게 하는가, 1.11~1.20은 빌드·옵션·형식·API·문제 해결·확장까지 운영 레퍼런스) → **2부 시행착오**(그 설계에 이르기까지 겪은 문제와 판단 근거). 이 문서만으로 빌드·사용·검증·문제 해결·수정이 가능하도록 썼다.
 수치는 AMD Radeon 660M(RDNA2, 6 CU, UMA, 전용 1GiB + GTT 최대 11GiB), Mesa 25.0.7 RADV, Vulkan 1.4 기준.
@@ -19,7 +21,7 @@
 
 ## 1.1 목표와 범위
 - ROCm/CUDA 없이 Vulkan만으로 SDXL UNet LoRA 학습. ggml(자동 미분 + Vulkan 백엔드) 위에 구현
-- 범위(v0.2): UNet 어텐션 LoRA(모든 attn1/attn2의 to_q/k/v/out, 560 모듈) + 선택적 LoCon(`--conv-rank`, +66 모듈 = 626), 배치 1, 정사각형 단일 해상도, 512~1024px, f32 행렬곱으로 검증
+- 범위(v0.2): UNet 어텐션 LoRA(모든 attn1/attn2의 to_q/k/v/out, 560 모듈) + 선택적 LoCon(`--conv-rank`, +66 모듈 = 626), 배치 1, 단일 해상도(v0.5부터 직사각형 W×H도, 64의 배수. 여러 비율 섞기(버킷)는 아직 없음), 512~1024px, f32 행렬곱으로 검증
 - 결과 LoRA는 kohya 형식 → stable-diffusion.cpp 등에 그대로 사용
 
 ## 1.2 전체 흐름
@@ -132,6 +134,11 @@
 | **v0.3** 손실 스케일 정확성 (f32 모드) | `--grad-check` S=1/1024/65536 모두 7.473e-7 동일. 20스텝 학습 결과 LoRA가 S=1과 S=1024에서 **1878/1878 텐서 비트 일치**(ckpt, 전체 그래프 각각), v0.2 실행 파일 결과와도 비트 일치 (`verification/logs/v03_loss_scale_exact.txt`) |
 | **v0.3** fp16 + 손실 스케일링, 256px LoCon 40스텝 lr 1e-3 | 평균 손실 f32 0.11765 / fp16 dynamic 0.11790 / fp16 S=1 0.12986. up 방향 f32 대비 cos **0.960**·크기 비 0.997 (S=1: 0.390) |
 | **v0.3** fp16 + 손실 스케일링, **1024px 200스텝** (v0.2 실패 실험과 같은 조건: dog1024, seed 1, rank 8, ckpt+native) | 넘침 0(200스텝 연속 정상 → 마지막 S=65536), 평균 손실 0.10518 (f32 0.1051). **up 방향 f32 대비 cos 0.999, 크기 비 0.999, 0인 모듈 0/560** (v0.2 fp16: cos 0.000, 크기 0.098, 0인 모듈 486). 생성 이미지 f32와 거의 같음 (README) |
+| **v0.5** 직사각형 캐시 | 정사각형 384: v0.4 make_cache.py와 `.npy` 15개 비트·`.check.png` 픽셀 일치. 512x1024: 잠재값 (1,4,128,64), 크기 조건 역산 (h,w)=(1024,512) (`verification/check_vector.py`) |
+| **v0.5** SDXL UNet 출력 vs sd.cpp, 직사각형 256x512 | **2.339e-4**. 대조: x·d 전치 → 4.98e-2 (213배) (`verification/sdxl_ref_r256x512/`) |
+| **v0.5** `--grad-check` 256x512 | LoRA 4.745e-7, LoCon(conv 4) 4.326e-7 |
+| **v0.5** tinyunet vs PyTorch 직사각형 (8x16, 16x8 × LoRA/LoCon × CPU/Vulkan) | 8/8 PASS, 기울기 1.4e-6~3.2e-6 |
+| **v0.5** 실제 학습 512x1024 vs 정사각형 704 (500스텝 fp16) | 넘침 0, 0인 모듈 0/560 둘 다. 704x1408 생성(학습에 없던 1:2): LoRA 18장 모두 학습 개체, 복제·늘어짐 없음. 직사각형 vs 정사각형 차이 거의 없음 (원본이 거의 정사각형) (`verification/logs/v05_rect_training.txt`) |
 
 **fp16 실패 원인 (기울기 언더플로)**: 손실은 잠재값 원소(1024px에서 4×128×128 = 65,536개) 평균이라 손실 기울기의 시작값이 원소당 약 2·diff/65536 ≈ 1e-5 규모. 이 기울기가 UNet을 거슬러 내려가며 더 작아지고, fp16 행렬곱 입력으로 변환될 때 fp16 최소 정규수(6.1e-5)·최소 비정규수(6e-8) 아래로 떨어져 0이 된다. 출력 쪽 일부 모듈(74/560)만 조금 학습됨. **손실 값으로는 이 실패를 알 수 없다**(손실은 대부분 원래 모델이 결정) → 학습 여부는 LoRA 가중치 크기(`verification/lora_norms.py`)나 생성 이미지로 확인할 것
 
@@ -145,7 +152,9 @@
 - ~~fp16 학습용 손실 스케일링~~ → **v0.3에서 완료** (1.5, 2.13)
 - fp16 학습의 추가 검증: LoCon + fp16을 768/1024px 장시간으로, 다른 데이터(스타일). 서버 기본값은 2026-11-27 사용자 결정으로 fp16(true)
 - 전용 역전파 커널(NORM/GROUP_NORM/GEGLU), 체크포인팅 재계산 줄이기
-- 비율 버킷, 배치 > 1, 텍스트 인코더 LoRA, 트랜스포머 proj_in/out·ff LoRA(kohya 기본 대상), 블록별 rank, 다른 GPU 검증
+- ~~직사각형 한 크기~~ → **v0.5에서 완료** (2.15). 남은 것: 비율 버킷(여러 비율 섞기: 크기별 그래프·gallocr 계획 필요), 세로·가로로 긴 원본이 있는 데이터로 직사각형 학습의 이득 확인
+- 시작 약 90초 뒤 스텝 시간 1.4배 원인 (2.15, 호스트 쪽 SMU/전력 정보 필요)
+- 배치 > 1, 텍스트 인코더 LoRA, 트랜스포머 proj_in/out·ff LoRA(kohya 기본 대상), 블록별 rank, 다른 GPU 검증
 - 사용자 우선순위 메모: 2026-11-26엔 fp16을 "반쯤 양자화"로 보고 보류 → 2026-11-27 v0.3 범위로 결정
 
 ## 1.11 빌드 (의존성, 함정)
@@ -172,7 +181,7 @@
 - **라이선스**: 이 프로젝트 MIT (`LICENSE`). 서드파티(ggml + 내장 YaRN, nlohmann/json 3.11.2 + 내장 Abseil/Hedley/Grisu2/UTF-8 디코더, cpp-httplib, Vulkan-Hpp/Headers 1.4.309)는 `THIRD_PARTY_LICENSES.md`에 버전·위치·원문 전체. 외부 코드를 넣거나 바꾸면 같은 변경에서 THIRD_PARTY_LICENSES.md와 LICENSE 끝 요약을 함께 갱신 (`AGENTS.md`). 실행 파일은 Releases로 배포, 학습한 LoRA는 배포 안 함 (`.gitignore`)
 
 ## 1.13 CLI 레퍼런스 (`sdxl_lora`)
-모드는 하나만: `--train <dir>` (+`--ckpt`, `--grad-check`), `--check-ref <dir>`, `--mem-plan <N>`. 모드가 없으면 종료 코드 2.
+모드는 하나만: `--train <dir>` (+`--ckpt`, `--grad-check`), `--check-ref <dir>`, `--mem-plan <N | WxH>`. 모드가 없으면 종료 코드 2.
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
@@ -196,7 +205,7 @@
 | `--out <file>` | `out/lora.safetensors` | 폴더는 자동 생성, 임시 파일에 쓰고 rename |
 | `--resume <file>` / `--lora <file>` | | 같은 옵션. `--train`: 이어서 학습 (`--alpha`/`--conv-alpha`가 파일과 같아야 함, rank는 파일에서 읽지 않으므로 `--rank`/`--conv-rank`도 맞출 것. 모양이 다르면 `모양 다름`, 모듈이 없으면 `LoRA 키 없음`). `--check-ref`: 그 LoRA를 건 출력 비교 (rank/conv_rank는 down 모양에서, alpha는 모듈별 `.alpha`에서 읽음: `LoraSet::probe`) |
 | `--check-ref <dir>` | | sd.cpp 기준값과 UNet 출력 비교 (1.14) |
-| `--mem-plan N` | | 잠재값 한 변 N(=픽셀/8)으로 학습 그래프 메모리 계산. `--ckpt`, `--native` 반영. GPU·데이터 불필요 |
+| `--mem-plan N` / `WxH` | | 잠재값 한 변 N(=픽셀/8), v0.5부터 `64x128`(잠재값 너비x높이 = 512x1024px) 직사각형도. 학습 그래프 메모리 계산. `--ckpt`, `--native` 반영. GPU·데이터 불필요 |
 
 **종료 코드**: 0 정상 / 1 허용 오차 초과(`--check-ref`: eps rel_l2 ≥ 1e-2, `--grad-check`: ≥ 1e-4) / 2 실행 오류(인자, 파일, 지원 안 되는 노드, 할당 실패, NaN 등. 메시지는 stderr `오류: ...`) / 3 `SDXL_NAN_DEBUG` 보고 후 종료
 
@@ -231,7 +240,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 |---|---|---|---|
 | `<n>.latent.npy` | (1, 4, H/8, W/8) | [W/8, H/8, 4, 1] | VAE 인코드(posterior `mode`) 후 `vae_to_unet_latents` (SDXL 스케일 0.13025 적용됨) |
 | `<n>.crossattn.npy` | (1, 77, 2048) | [2048, 77] | CLIP-L(768) + OpenCLIP-G(1280) 끝에서 두 번째 층 concat |
-| `<n>.vector.npy` | (2816,) | [2816, 1] | pooled CLIP-G 투영(1280) + original_size·crop(0,0)·target_size 임베딩(각 256×2). sd.cpp `encode_prompt(width=size, height=size)` |
+| `<n>.vector.npy` | (2816,) | [2816, 1] | pooled CLIP-G 투영(1280) + original_size·crop(0,0)·target_size 임베딩(각 256×2). sd.cpp `encode_prompt(width=W, height=H)` (v0.5: 직사각형이면 실제 W·H. 임베딩 순서는 (h, w) — `verification/check_vector.py`로 역산 확인) |
 | `<n>.check.png` | | | 잘라서 줄인 학습 이미지 (확인용) |
 | `captions.txt` | | | `이름\t원본 경로\t캡션` |
 | `cache.dgl`, `cache.log` | | | 생성된 sd.cpp DGL 스크립트와 실행 로그 |
@@ -241,7 +250,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 **LoRA 출력 (kohya / SGM 이름)**: 모듈 이름 `input_blocks.4.1.transformer_blocks.0.attn1.to_q` → 키 접두사 `lora_unet_input_blocks_4_1_transformer_blocks_0_attn1_to_q` (`.`→`_`). 모듈당 3키: `.lora_down.weight` F32 `[rank, in]`, `.lora_up.weight` F32 `[out, rank]`, `.alpha` F32 스칼라(모양 `[]`). 560모듈 × 3 = 1680키, rank 8이면 46.7MB. 메타데이터: `ss_network_module=networks.lora`, `ss_network_dim`, `ss_network_alpha`, `ss_base_model_version=sdxl_base_v1-0`, `ss_steps`, `trainer`. sd.cpp에서 1680/1680 적용 확인.
 **LoCon 키 (v0.2)**: 같은 규칙, 예 `lora_unet_input_blocks_1_0_in_layers_2` → `.lora_down.weight` `[rank, in, kh, kw]`, `.lora_up.weight` `[out, rank, 1, 1]`, `.alpha` 모듈별(3x3은 conv_alpha, 1x1·emb는 alpha). emb_layers.1은 Linear라 2D. 626모듈 × 3 = 1878키. 메타데이터에 `ss_network_args` = JSON 문자열 `{"conv_alpha":"..","conv_dim":".."}` (kohya와 같음). sd.cpp에서 1878/1878 적용 확인. 다른 UI(ComfyUI, A1111 계열)는 kohya SGM 이름을 보통 지원하지만 이 프로젝트에서 직접 검증하지 않음
 
-**`--check-ref <dir>` 입력** (`tools/ref_unet.dgl`을 `sd-cli -M dgl --script tools/ref_unet.dgl --tensor x x.npy --tensor d d.npy --tensor crossattn crossattn.npy --tensor vector vector.npy --tensor params params.npy`로 생성; DGL 안의 `model_path`, `width/height/latent`, `t`(0~1 정규화), `seed`, `backend` 수정 가능):
+**`--check-ref <dir>` 입력** (`tools/ref_unet.dgl`을 `sd-cli -M dgl --script tools/ref_unet.dgl --tensor x x.npy --tensor d d.npy --tensor crossattn crossattn.npy --tensor vector vector.npy --tensor params params.npy`로 생성; DGL 안의 `model_path`, `width/height`, `lw/lh`(잠재값 너비·높이 = width/8·height/8, v0.5: v0.4의 `latent` 한 변을 나눔. DGL엔 비교 연산자가 없어 조건식 불가), `t`(0~1 정규화), `seed`, `backend` 수정 가능):
 `x.npy`(입력 잠재값), `d.npy`(sd.cpp의 D(x,σ); `--lora`면 `d_lora.npy`), `crossattn.npy`, `vector.npy`, `params.npy` = [σ, c_in, c_out, c_skip, t]. 비교: ε_ref = (D − c_skip·x)/c_out vs 학습기 ε(입력 x·c_in, timestep = sigma_to_t(σ)). 결과 `eps_ours.npy` 저장
 
 ## 1.15 서버 레퍼런스 (`sdxl_lora_server`, v0.4 작업 큐)
@@ -252,7 +261,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 - **실행**: worker 스레드 300ms 주기. 실행 중 없고 일시정지 아니면 첫 queued 시작. 인자는 **시작 직전에** `build_args`로 만든다(앞 작업이 만들 파일을 뒤 작업이 쓸 수 있게) → 인자 오류(경로 없음, 크기 64배수 아님 등)는 그 작업을 failed + error로. fork 후 자식: `setpgid(0,0)`(작업 = 프로세스 그룹), 로그 `jobs/<id>/log.txt`에 stdout/stderr, fd 3~1023 닫기(서버 소켓이 자식에 남아 재시작 시 포트를 쥐는 일 방지), `chdir(root)`, env(fp16:false → `GGML_VK_DISABLE_F16=1`, guard → `GUARD_LIMIT_MIB`), `execvp`. guard 켜짐이면 앞에 `bash tools/guard.sh jobs/<id>/mem.log`
 - **중지**: cancel = 그룹에 SIGTERM, 10초 지나도 안 끝나면 SIGKILL. kill = 그룹에 즉시 SIGKILL. 리더가 끝나면 그룹에 SIGKILL 한 번 더(남은 손자 정리). 실측(실제 학습, 660M): kill 후 0.5초 안에 그룹(guard bash, sdxl_lora, sleep) 전부 사라지고 GTT 4773 → 13 MiB. GPU에 이미 넘어간 작업이 있으면 몇 초 걸릴 수 있음(5.3초 관측)
 - **재시작**: queue.json의 running 작업 pid(=그룹)가 살아 있으면 SIGTERM → 최대 3초 → SIGKILL 후 interrupted. 이전 서버가 비정상 종료된 상태에서 남은 학습이 GPU를 쥔 채 새 작업이 시작되면 메모리가 넘치므로 필수
-- **작업 종류별 인자**: train = v0.3 `/api/train`과 같은 키 → `sdxl_lora --train …`(out 기본 `out/<name 또는 data 폴더 이름>.safetensors`, `--model`은 항상 명시). generate = `sd-cli -m <model> --vae <vae> -p <prompt + <lora:stem:w>> -W -H --steps --cfg-scale --seed -o jobs/<id>/image.png [-n] [--lora-model-dir <lora 폴더>] <sd-args>`. prompt 안의 `<lora:`는 거부(LoRA는 lora 항목으로만, root 밖 LoRA 로딩 방지). cache = **서버가 DGL 스크립트를 직접 씀**(`write_cache_script`, tools/make_cache.py를 C++로 옮긴 것) 후 `sd-cli -M dgl --script <dst>/cache.dgl -t N`. 파이썬 불필요
+- **작업 종류별 인자**: train = v0.3 `/api/train`과 같은 키 → `sdxl_lora --train …`(out 기본 `out/<name 또는 data 폴더 이름>.safetensors`, `--model`은 항상 명시). generate = `sd-cli -m <model> --vae <vae> -p <prompt + <lora:stem:w>> -W -H --steps --cfg-scale --seed -o jobs/<id>/image.png [-n] [--lora-model-dir <lora 폴더>] <sd-args>`. prompt 안의 `<lora:`는 거부(LoRA는 lora 항목으로만, root 밖 LoRA 로딩 방지). cache = **서버가 DGL 스크립트를 직접 씀**(`write_cache_script`, tools/make_cache.py를 C++로 옮긴 것. v0.5: `width`/`height` 키(없거나 0이면 `size`), 크기 계산·기본 폴더는 `cache_dims`/`cache_default_dst` 한 곳 = `cache/<폴더>_<W>`(정사각형, v0.4와 같음) 또는 `_<W>x<H>`, `vae_backend` = `cpu`|`vulkan`|그 밖 자동(512×512 픽셀 초과면 CPU)) 후 `sd-cli -M dgl --script <dst>/cache.dgl -t N`. 파이썬 불필요
   - 이식 일치 검증(2026-11-28, 강아지 5장 512px, -t 10): DGL 본문 동일(주석 1줄·경로 표기 제외), captions 동일, `.latent/.crossattn/.vector.npy` 15개 **비트 일치**, `.check.png` 픽셀 일치(파일 차이는 sd.cpp가 PNG iTXt에 넣는 스크립트 전문의 주석 1줄뿐). 캡션 JSON 문자열은 `dump(-1,' ',true)`(ensure_ascii, 파이썬 json.dumps와 같게). 비ASCII 파일 이름은 `_`로 바뀌므로 겹치면 `_2`… 붙임(파이썬판은 유니코드 isalnum이라 이름이 다를 수 있음)
 - **진행률**: 로그 끝 64KB를 \n·\r로 나눠 역순 탐색. train = `^step N t= loss ema S.SSs`, generate = `N/M - X.XXs/it`(sd-cli 진행 막대, `it/s`면 역수). eta = sec_per_step × 남은 스텝
 - **결과·삭제**: `outputs()` = train: out + `<stem>_s<숫자>.safetensors`, generate: `jobs/<id>/image.png`, cache: dst 폴더 + `*.check.png`. `delete_job_files()` = 같은 목록 + 캐시의 `.npy`/`cache.dgl`/`captions.txt`만 지우고 폴더는 비었을 때만 삭제, `jobs/<id>/` 통째. 캐시 dst를 원본 사진 폴더로 준 경우에도 사진·.txt는 남음(시험함)
@@ -260,20 +269,20 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 - **인증**: pre-routing 핸들러에서 `/api`, `/api/…`, `/files/…`만 검사 (v0.4 초판은 `/` 외 전부였음). 토큰 출처 3가지(Bearer 헤더, `sdxl_token` 쿠키, `?token=`), 같은 길이일 때 XOR 누적 비교. `--token auto` = `/dev/urandom` 20바이트 → 32자(헷갈리는 l,o,0,1 뺀 32진). 웹: 401이면 전체 화면 토큰 입력(`#gate`) → 쿠키 설정 후 새로고침, `?token=`은 쿠키로 옮기고 주소창에서 지움
 - **경로 제한**: `resolve_in_root` = weakly_canonical 후 root 기준 상대 경로가 `..`로 시작하면 거부(심볼릭 링크는 따라간 실제 위치 기준 → root 밖을 가리키는 링크 경로는 거부됨. 설정 경로 `--model`/`--vae`는 예외로 root 밖 가능)
 - v0.3 호환: `/api/train` = train 작업 추가(이제 409 없음), `/api/status` = 실행 중(없으면 마지막 시작) 작업을 옛 형식(state, step, steps, loss, ema, sec_per_step, eta_sec, log_tail 20줄, queued 수)으로, `/api/stop` = 실행 중 cancel, `/api/log`
-- 시험: `tests/test_server.py`(가짜 학습기·가짜 sd-cli로 56항목: 차례 실행, 순서, 일시정지, 취소/SIGTERM 무시→10초 SIGKILL/즉시 kill과 손자 정리, 재시작 복원과 잔여 프로세스 정리, 경로 거부, 선택 삭제와 원본 보존, 호환 API, 토큰, `--ui off`·`--ui <폴더>`·CORS·잘못된 옵션). GPU 불필요
+- 시험: `tests/test_server.py`(가짜 학습기·가짜 sd-cli로 61항목(v0.4 56 + v0.5 직사각형·VAE 자동 5): 차례 실행, 순서, 일시정지, 취소/SIGTERM 무시→10초 SIGKILL/즉시 kill과 손자 정리, 재시작 복원과 잔여 프로세스 정리, 경로 거부, 선택 삭제와 원본 보존, 호환 API, 토큰, `--ui off`·`--ui <폴더>`·CORS·잘못된 옵션). GPU 불필요
 
 ## 1.16 도구 레퍼런스
 | 도구 | 사용 / 옵션 |
 |---|---|
-| `tools/make_cache.py <src> <dst>` | `--size 512`(64의 배수), `--caption ""`(같은 이름 .txt가 있으면 그게 우선), `--prefix ""`(캡션 앞에 붙임, 트리거 단어용), `--model`, `--vae`(sdxl-vae-fp16-fix 권장), `--vae-backend ""`(빈값=Vulkan, `cpu` 가능; 1024px는 cpu 권장), `--sd-cli sd-cli`, `--dry-run`(스크립트 생성+문법 검사만). 이미지 확장자 png/jpg/jpeg/bmp/webp. 가운데 정사각형 자르기 → bicubic+antialias 축소. 텍스트 인코더는 항상 CPU |
-| `tools/eval_prompt.sh <tag> "<prompt>" [lora] [w=1] [size=768] [seed=42]` | 환경변수 `SD_CLI MODEL VAE LORA_DIR(out) OUT_DIR(out/eval) STEPS(20) CFG(7) GUARD SD_EXTRA`. w=0이면 LoRA 없음. 이미 있으면 건너뜀 |
+| `tools/make_cache.py <src> <dst>` | `--size 512`(64의 배수), `--width/--height`(v0.5, 64의 배수, 0이면 `--size`. 가운데를 W:H 비율로 가장 크게 자름: `cw=min(w, floor(h·W/H))`, `ch=min(h, floor(w·H/W))` → W=H면 v0.4 정사각형과 같은 식), `--caption ""`(같은 이름 .txt가 있으면 그게 우선), `--prefix ""`(캡션 앞에 붙임, 트리거 단어용), `--model`, `--vae`(sdxl-vae-fp16-fix 권장), `--vae-backend auto`(v0.5 기본: W·H > 512² 이면 cpu, 아니면 Vulkan. `cpu`/`vulkan`으로 강제. 512×1024 Vulkan VAE 인코드가 RADV에서 ErrorDeviceLost를 냄), `--sd-cli sd-cli`, `--dry-run`(스크립트 생성+문법 검사만). 이미지 확장자 png/jpg/jpeg/bmp/webp. 가운데 W:H 자르기 → bicubic+antialias 축소 (DGL `image::load` = U8 [채널, 너비, 높이], axes [1,2] = (너비, 높이), size=[W, H]). 텍스트 인코더는 항상 CPU |
+| `tools/eval_prompt.sh <tag> "<prompt>" [lora] [w=1] [size=768 \| WxH] [seed=42]` | 환경변수 `SD_CLI MODEL VAE LORA_DIR(out) OUT_DIR(out/eval) STEPS(20) CFG(7) GUARD SD_EXTRA`. w=0이면 LoRA 없음. 이미 있으면 건너뜀 |
 | `tools/gallery.py [dir]` | 파일 이름 규칙으로 같은 프롬프트를 묶은 `index.html`. 정적 서빙 예: `python3 -m http.server 8000 --bind 127.0.0.1 --directory out/eval` |
 | `tools/guard.sh <log> <cmd...>` | `GUARD_LIMIT_MIB`(11264), `GUARD_DRM_DEV`(/sys/class/drm/card0/device). 0.2초마다 `시각 gtt= vram= ct= sum= fu=` 기록 (v0.2: 첫 줄 `GUARD mode=cgroup|free`. `/proc/meminfo`가 lxcfs면 ct = cgroup v2 `memory.stat` anon+kernel+shmem, 아니면 `free -m`. fu = 비교용 `free -m` used — LXC에선 GTT 업로드 순간 수 GiB 거짓으로 튐, 2.12), 합 초과 시 SIGTERM(자식 포함) → 3초 후 SIGKILL, 명령은 `oom_score_adj=1000`. 마지막 줄 `GUARD done rc= peak_sum=` |
 | `tools/guard_runs.py <log>` | guard 로그의 실행별 시작/끝/걸린 시간/최대 합계 |
 | `tools/st_header.py <file> [regex]` | safetensors 헤더 요약 (데이터는 안 읽음) |
 | `tools/npy_info.py <files>` | npy 모양/통계 (numpy 필요) |
 | `tools/ref_unet.dgl` | `--check-ref` 기준값 생성용 sd.cpp DGL |
-| `tests/ref_tiny_unet.py --out f.gguf [--size 8] [--seed 0]` | 축소판 정답 생성 (torch, numpy, gguf 필요, float64). 크기는 짝수 |
+| `tests/ref_tiny_unet.py --out f.gguf [--size 8] [--height 0] [--seed 0] [--conv-lora]` | 축소판 정답 생성 (torch, numpy, gguf 필요, float64). 크기는 짝수. v0.5: `--height`(0이면 --size)로 직사각형 (`--size`가 너비). tinyunet은 입력 모양을 gguf 텐서에서 읽으므로 그대로 |
 | `tests/tinyunet <gguf> [--backend cpu\|vulkan] [--native ...] [--fwd-only] [--conv-f16] [--threads N] [--compare]` | 허용 오차: f32 순전파 1e-4 / 기울기 전체 2e-4·최악 8e-4. fp16이 끼는 경로(`--conv-f16`, CPU의 native geglu는 GELU를 fp16 표로 계산)는 2e-3 / 5e-3. 종료 코드 0/1/2. `TINY_CMP_MM=1`(+`--compare`): 오차 큰 MUL_MAT 모양 출력 |
 
 ## 1.17 처음부터 재현 (검증 순서)
@@ -328,12 +337,12 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/x256 --grad-check --native a
 | `overflow step N: 기울기 NaN/Inf → 갱신 건너뜀, S=..` | **v0.3** dynamic 정상 동작 (그 스텝 갱신 생략) | 가끔이면 무시. 계속 나면 `--loss-scale-init`을 낮추기 |
 | `기울기 NaN/Inf가 계속됨` | **v0.3** 20번 연속 넘침 또는 S<1 | 스케일링 문제가 아님 → f32(`GGML_VK_DISABLE_F16=1`)로 재현되는지, `SDXL_NAN_DEBUG` |
 | fp16 학습인데 LoRA 효과 없음 | S=1(손실 스케일링 꺼짐)이면 기울기 언더플로 | 로그의 `S=` 확인, `verification/lora_norms.py`로 up이 0인 모듈 수 |
-| `샘플 크기가 다름` | 캐시 해상도 혼합 | 같은 `--size`로 다시 캐시 |
+| `샘플 크기가 다름` | 캐시 해상도·비율 혼합 (버킷 없음) | 같은 `--size` 또는 같은 `--width/--height`로 다시 캐시 |
 | `--alpha/--conv-alpha가 파일과 다름` / `LoRA 키 없음` / `같은 묶음 안에서 모듈마다 alpha가 다름` | `--resume` 파일이 이 학습기 형식/설정과 다름 | 같은 `--alpha --rank`, 이 학습기가 만든 파일 사용 (외부 LoRA 이어받기는 모든 560(LoCon이면 626)모듈 키가 있어야 함) |
 | 첫 스텝만 느림 | 셰이더 파이프라인 컴파일 | 정상. 평균은 첫 스텝 제외 |
 | 표보다 훨씬 느림 | 다른 GPU/드라이버, 클럭 | `GGML_VK_PERF_LOGGER=1`로 연산별 시간 확인. 역전파가 순전파의 3배를 크게 넘으면 OUT_PROD가 쓰이는지 확인 (패치의 MUL_MAT 역전파 변경 누락) |
 | make_cache: `unknown posterior`, DGL 문법/함수 오류 | sd-cli 버전 차이 | 1.17의 sd.cpp 버전 사용, 또는 생성된 `cache.dgl`을 그 버전 문법에 맞게 수정 |
-| make_cache 1024px에서 GPU 메모리 부족/크래시 | VAE 인코드 메모리 | `--vae-backend cpu` |
+| make_cache 1024px·512×1024에서 GPU 메모리 부족/크래시, `ErrorDeviceLost` | Vulkan VAE 인코드 (RADV) | `--vae-backend cpu` (v0.5부터 512² 픽셀 초과는 자동) |
 | sd-cli 생성 중 `free(): invalid pointer` / SIGSEGV (VAE 단계) | RADV의 VAE flash attention 파이프라인 컴파일 크래시 | `--flash-attn auto,vae=off` (+ `--vae-tiling`) |
 | sd-cli에서 LoRA 걸 때 RAM 급증/OOM | 분수 가중치 LoRA를 미리 합치는 경로 | `--lora-apply-mode at_runtime` |
 | LoRA 효과 없음 (sd.cpp) | 로그에 `(1680 / 1680)`(LoCon이면 `1878 / 1878`) `LoRA tensors have been applied`가 없음 | `--lora-model-dir`와 `<lora:파일이름:가중치>`(확장자 빼고) 확인 |
@@ -440,3 +449,11 @@ sd.cpp 내부(DGL/runner)에 학습을 넣는 대신 독립 학습기. 축소판
 - 캐시 이식 검증: 파이썬판과 서버판을 같은 사진·같은 -t로 → `.npy` 15개 비트 일치, `.check.png` 픽셀 일치(파일 차이는 sd.cpp가 PNG iTXt에 넣는 DGL 스크립트 전문의 주석 1줄). 즉 sd.cpp는 생성 PNG에 스크립트·경로를 메타데이터로 남김 → 공개할 그림이면 경로 노출 주의
 - 생성 경로 검증: 서버 생성(LoRA 없음, 768px seed 42)이 예전 sd-cli 직접 실행 그림과 **픽셀 완전 일치**. LoRA(at_runtime) 그림은 거의 같지만 바이트 일치 14% → 2.14 아래 결과 참고
 
+## 2.15 v0.5: 직사각형(비율) 학습
+- 범위 결정 (2026-11-28): PROGRESS의 v0.5 메모 "비율 지원 1단계 = 직사각형 한 가지 크기"로 시작. 사용자: "직사각형 학습 구현하면 고난이도 예제로 검증", "묻지 말고 학습 결과 검증까지 계속". (사용자가 "직사각형을 정사각형으로 키우는 것"으로 오해해 물음 → 반대, 원래 정사각형으로 자르던 것을 목표 비율로 자르는 것이라고 설명)
+- 코드 확인 결과 정사각형 가정은 캐시 만들기(`prep()`의 정사각형 crop, `encode_prompt(width=size, height=size)`)와 `--mem-plan`(한 변), 출력 문구뿐. 학습 경로는 `H = shape[2]`, `Wd = shape[3]`로 이미 따로 다룸
+- 자르기 식: DGL엔 비교 연산자가 없어(`if lw > 0`가 문법 오류) 조건 없이 `cw = min(w, floor(h·W/H))`, `ch = min(h, floor(w·H/W))`. W=H면 `min(w,h)`라 v0.4와 같은 결과 (실측 비트 일치). 축 순서는 sd.cpp `docs/dgl.md`: `image::load` = U8 [채널, 너비, 높이], `interpolate size=[width, height]`
+- "고난이도" 검증 설계: 극단 비율 1:2 세로(512x1024, 잠재값 64x128, 어텐션 토큰 8192). 축이 뒤바뀌는 버그는 W≠H에서만 드러나므로 (1) sd.cpp 기준값 직사각형 비교 + 전치 대조(오차 213배로 잡히는지), (2) 크기 조건 사인 임베딩을 역산해 (h,w) 순서, (3) PyTorch 축소판 세로·가로 둘 다, (4) 학습에 없던 704x1408로 생성
+- 밟은 것: (1) 512x1024 Vulkan VAE 인코드 → `ErrorDeviceLost`(GPU 리셋, 곧 회복). GPU는 호스트와 공유하므로 기본값을 자동 CPU(512² 픽셀 초과)로 바꿈. 경계는 정확히 재지 않음(512² 이하만 Vulkan으로 확인, 704²는 CPU로 만듦). (2) 서버 시험의 문자열 검사가 텍스트 인코더 줄의 `backend = "cpu"`에 걸림 → `load_vae` 줄만 보게. (3) 시스템 python에 numpy·PIL 없음(venv엔 numpy만) → 표준 라이브러리 PNG 디코더(`verification/png_px.py`)
+- 결과 해석: 직사각형 학습은 정확하고 정사각형만큼 학습되지만 이 데이터(거의 정사각형 원본 5장)에선 눈에 띄는 이득 없음. 1:2 생성은 정사각형 학습 LoRA로도 무너지지 않음 (비율은 SDXL의 크기 조건이 처리). 이득을 보려면 긴 원본이 많은 데이터 필요
+- 관찰 (원인 미확인): 두 학습 모두 처음 6스텝(≈90초)만 빠르고 그 뒤 fwd·bwd 모두 1.4배로 고정 (512x1024 15.6 → 21.2 s, 704² 14.7 → 20.2 s). 쉬었다 다시 돌려도 스텝 7에서 재현. 컨테이너에서 보이는 sclk 1899MHz 고정, fclk·mclk는 빠른 구간에도 800MHz, 온도 62~63°C, 전력 출렁임(계단 없음) → 보이는 값으로는 설명 안 됨. v0.2·v0.3의 "1024px 40스텝 무렵 39.6 → 51s"와 같은 계열일 가능성

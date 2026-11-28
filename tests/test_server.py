@@ -1,6 +1,6 @@
-# v0.4 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
+# v0.5 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
 # 사용: python3 tests/test_server.py build/sdxl_lora_server
-# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 56항목을 확인한다. 끝나면 임시 폴더를 지운다.
+# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 61항목을 확인한다. 끝나면 임시 폴더를 지운다.
 import json, os, shutil, signal, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 SERVER = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'build/sdxl_lora_server')
@@ -118,7 +118,36 @@ check('겹침 없음 (앞 작업 끝난 뒤 다음 시작)', all(J[ids[k]]['fini
 cap = open(os.path.join(ROOT, 'cache/dogs_512/captions.txt'), encoding='utf-8').read()
 check('캐시: 캡션 .txt 우선 + prefix', 'p, a cute dog' in cap and 'p, sks dog' in cap, cap.strip())
 dgl = open(os.path.join(ROOT, 'cache/dogs_512/cache.dgl')).read()
-check('캐시: DGL 스크립트 (make_cache.py와 같은 형식)', 'fn prep(path, size)' in dgl and 'vae_to_unet_latents' in dgl and dgl.count('encode_prompt(text,') == 2)
+check('캐시: DGL 스크립트 (make_cache.py와 같은 형식)', 'fn prep(path, W, H)' in dgl and 'vae_to_unet_latents' in dgl and dgl.count('encode_prompt(text,') == 2
+      and dgl.count(', 512, 512)') == 2 and dgl.count('width = 512, height = 512)') == 2)
+
+# 1-b) v0.5 직사각형 캐시: 기본 폴더 _<W>x<H>, prep/encode_prompt에 실제 W·H, 64의 배수 아니면 거부, make_cache.py와 같은 prep
+cid = call('/api/jobs', {'type': 'cache', 'src': 'dataset/dogs', 'width': 768, 'height': 512, 'caption': 'sks dog'})[1]['id']
+wait(lambda: jobs()[cid]['state'] in ('done', 'failed'), 30, '직사각형 캐시')
+rdgl_p = os.path.join(ROOT, 'cache/dogs_768x512/cache.dgl')
+rdgl = open(rdgl_p).read() if os.path.exists(rdgl_p) else ''
+check('v0.5 직사각형 캐시: 기본 폴더 cache/dogs_768x512 + W·H 인자', jobs()[cid]['state'] == 'done' and rdgl.count(', 768, 512)') == 2
+      and rdgl.count('width = 768, height = 512)') == 2, jobs()[cid]['error'])
+bad = [call('/api/jobs', {'type': 'cache', 'src': 'dataset/dogs', **b})[0] for b in ({'width': 700, 'height': 512}, {'width': 768, 'height': 128}, {'width': 2048})]
+def vae_line(t):
+    return next((l for l in t.splitlines() if 'load_vae(' in l), '')
+check('v0.5 VAE 자동: 512x512는 Vulkan, 768x512(픽셀 더 많음)는 CPU',
+      vae_line(dgl).endswith('flash_attn_mode = "off")') and vae_line(rdgl).endswith('flash_attn_mode = "off", backend = "cpu")'))
+vid = call('/api/jobs', {'type': 'cache', 'src': 'dataset/dogs', 'width': 768, 'height': 512, 'dst': 'cache/vk', 'vae_backend': 'vulkan'})[1]['id']
+wait(lambda: jobs()[vid]['state'] in ('done', 'failed'), 30, 'vulkan 강제 캐시')
+vdgl = open(os.path.join(ROOT, 'cache/vk/cache.dgl')).read() if os.path.exists(os.path.join(ROOT, 'cache/vk/cache.dgl')) else ''
+check('v0.5 VAE 자동: vae_backend=vulkan이면 강제로 Vulkan', vae_line(vdgl).endswith('flash_attn_mode = "off")'))
+check('v0.5 직사각형 캐시: 64 배수 아님·범위 밖 거부', bad == [400, 400, 400], str(bad))
+def prep_block(t):
+    i = t.index('fn prep(')
+    return t[i:t.index('\n}\n', i)]
+mc_dst = os.path.join(T, 'mc_out')
+r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools', 'make_cache.py'),
+                    os.path.join(ROOT, 'dataset/dogs'), mc_dst, '--width', '768', '--height', '512', '--sd-cli', os.path.join(T, 'bin/fake_sdcli'), '--dry-run'],
+                   capture_output=True, text=True)
+mdgl = open(os.path.join(mc_dst, 'cache.dgl')).read() if os.path.exists(os.path.join(mc_dst, 'cache.dgl')) else ''
+check('v0.5 직사각형 캐시: 서버 prep = make_cache.py prep (글자 단위)', bool(rdgl and mdgl) and prep_block(rdgl) == prep_block(mdgl)
+      and mdgl.count(', 768, 512)') == 2, (r.stdout + r.stderr).strip()[-200:])
 check('캐시 결과 파일', all(os.path.exists(os.path.join(ROOT, 'cache/dogs_512', f)) for f in ['a.latent.npy', 'b.vector.npy', 'a.check.png']))
 d = call(f'/api/jobs/{ids[2]}')[1]
 check('생성: LoRA 태그가 프롬프트에, 출력 그림', any('<lora:dogs_512:1>' in l for l in d['log_tail']) and d['outputs'][0]['kind'] == 'image', str(d['outputs']))

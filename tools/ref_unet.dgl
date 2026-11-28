@@ -9,7 +9,8 @@ var {
     prompt = "a photo of a red fox sitting in a snowy forest"
     width = 256
     height = 256
-    latent = 32  # width / 8
+    lw = 32  # 잠재값 너비 = width / 8 (v0.5: v0.4의 latent 한 변을 너비·높이로 나눔)
+    lh = 32  # 잠재값 높이 = height / 8
     t = 0.5  # 정규화 시간 (1 = 가장 시끄러운 끝)
     seed = 7
     backend = "cpu"
@@ -22,7 +23,7 @@ fn main() {
     pos = predictor(model, {crossattn = cond.crossattn, vector = cond.vector}, prediction = "eps")
 
     rng = make_rng("cuda", seed = seed)
-    x = tensor::randn_like(tensor::zeros([latent, latent, 4, 1]), rng = rng)
+    x = tensor::randn_like(tensor::zeros([lw, lh, 4, 1]), rng = rng)
     sigma = t_to_sigma(pos, t)
     sc = denoiser_scalings(pos, sigma)
     d = sample(x, tensor::vector([sigma, 0]), predict = pos, method = "euler", rng = rng)

@@ -1,0 +1,65 @@
+# v0.5 직사각형(비율) 지원 검증 1~4단계 — 2026-11-28 KST, M8 (Radeon 660M, RADV Mesa 25.0.7), sd.cpp master-1127-79dc7ca
+# 데이터: dataset/dog 5장 (1815x1967 ~ 2796x2656, 거의 정사각형), 캡션 "a photo of sks dog"
+
+## 1. 캐시 (tools/make_cache.py, 실제 sd-cli)
+### 1-a 정사각형 회귀: v0.4 make_cache.py --size 384 vs v0.5 make_cache.py --size 384
+비트 일치 alvan-nee-9M0tSjb-cpA-unsplash.crossattn.npy
+비트 일치 alvan-nee-9M0tSjb-cpA-unsplash.latent.npy
+비트 일치 alvan-nee-9M0tSjb-cpA-unsplash.vector.npy
+비트 일치 alvan-nee-bQaAJCbNq3g-unsplash.crossattn.npy
+비트 일치 alvan-nee-bQaAJCbNq3g-unsplash.latent.npy
+비트 일치 alvan-nee-bQaAJCbNq3g-unsplash.vector.npy
+비트 일치 alvan-nee-brFsZ7qszSY-unsplash.crossattn.npy
+비트 일치 alvan-nee-brFsZ7qszSY-unsplash.latent.npy
+비트 일치 alvan-nee-brFsZ7qszSY-unsplash.vector.npy
+비트 일치 alvan-nee-eoqnr8ikwFE-unsplash.crossattn.npy
+비트 일치 alvan-nee-eoqnr8ikwFE-unsplash.latent.npy
+비트 일치 alvan-nee-eoqnr8ikwFE-unsplash.vector.npy
+비트 일치 alvan-nee-Id1DBHv4fbg-unsplash.crossattn.npy
+비트 일치 alvan-nee-Id1DBHv4fbg-unsplash.latent.npy
+비트 일치 alvan-nee-Id1DBHv4fbg-unsplash.vector.npy
+alvan-nee-9M0tSjb-cpA-unsplash.check.png: 384x384 vs 384x384: 픽셀 완전 일치
+alvan-nee-bQaAJCbNq3g-unsplash.check.png: 384x384 vs 384x384: 픽셀 완전 일치
+alvan-nee-brFsZ7qszSY-unsplash.check.png: 384x384 vs 384x384: 픽셀 완전 일치
+alvan-nee-eoqnr8ikwFE-unsplash.check.png: 384x384 vs 384x384: 픽셀 완전 일치
+alvan-nee-Id1DBHv4fbg-unsplash.check.png: 384x384 vs 384x384: 픽셀 완전 일치
+(.check.png 파일 자체는 다름: sd.cpp가 PNG iTXt 'dgl'에 스크립트 전문을 넣는데 prep 함수와 경로가 다름. 픽셀은 같음)
+### 1-b 직사각형 512x1024 (세로 1:2), 256x512
+512x1024: Vulkan VAE 인코드는 ErrorDeviceLost (GPU 리셋, 바로 회복 확인: vulkaninfo 정상, GTT 13MiB) → --vae-backend cpu로 성공 (합계 최대 peak_sum=5491MiB). v0.4 문서의 '1024px은 VAE CPU 권장'과 같은 sd.cpp Vulkan VAE 한계
+work05/cache/v05_r512x1024/alvan-nee-9M0tSjb-cpA-unsplash.check.png: 512x1024 ch=3 text={'dgl': 4383}
+work05/cache/v05_r256x512/alvan-nee-9M0tSjb-cpA-unsplash.check.png: 256x512 ch=3 text={'dgl': 4336}
+work05/cache/v05_r512x1024: latent (1, 4, 128, 64) (N,C,H,W), vector (2816,), finite=True
+   크기 조건 (orig_h, orig_w, crop_t, crop_l, tgt_h, tgt_w) = [1024, 512, 0, 0, 1024, 512]  최대오차 2.743385359743611e-05
+work05/cache/v05_r256x512: latent (1, 4, 64, 32) (N,C,H,W), vector (2816,), finite=True
+   크기 조건 (orig_h, orig_w, crop_t, crop_l, tgt_h, tgt_w) = [512, 256, 0, 0, 512, 256]  최대오차 1.3957442379530782e-05
+work05/cache/v05_sq384: latent (1, 4, 48, 48) (N,C,H,W), vector (2816,), finite=True
+   크기 조건 (orig_h, orig_w, crop_t, crop_l, tgt_h, tgt_w) = [384, 384, 0, 0, 384, 384]  최대오차 2.0581853734435995e-05
+→ 잠재값 (N,C,H,W) = 높이 128·너비 64, SDXL 크기 조건 (h, w) 순서 맞음
+
+## 2. UNet 순전파 vs sd.cpp (직사각형 256x512, 잠재값 32x64, CPU 기준값, tools/ref_unet.dgl lw=32 lh=64 height=512)
+GGML_VK_DISABLE_F16=1 build/sdxl_lora --check-ref ref_r256x512 --native all
+eps rel_l2 vs sd.cpp = 2.339e-04  (정사각형 256px v0.1~v0.4: 2.3e-4)
+대조: x·d를 전치(높이↔너비)해서 넣으면 eps rel_l2 = 4.980e-02 (213배) → 축이 바뀌면 이 비교가 잡아냄
+
+## 3. 기울기
+### 3-a 체크포인팅 = 전체 그래프 (--grad-check, 실물 SDXL, 캐시 256x512)
+[grad-check] step 2 t=149 loss ckpt 0.428578 / full 0.428578, LoRA 기울기 rel_l2 전체 4.326e-07 최악 2.603e-06 (lora.input_blocks.7.1.transformer_blocks.5.attn2.to_v.lora_down), ckpt 계산 버퍼 최대 2457.2 MiB
+[grad-check] step 2 t=149 loss ckpt 0.428699 / full 0.428699, LoRA 기울기 rel_l2 전체 4.745e-07 최악 2.673e-06 (lora.input_blocks.7.1.transformer_blocks.0.attn2.to_v.lora_down), ckpt 계산 버퍼 최대 1800.2 MiB
+### 3-b 축소판 UNet vs PyTorch (tests/ref_tiny_unet.py --size W --height H, build/tinyunet)
+== tiny16x8c CPU: out  rel_l2=9.436e-07 loss ggml=1.342960 ref=1.342960 rel=8.877e-08 lora grads: 126 tensors, overall rel_l2=1.410e-06, worst=4.284e-06 (lora.ob.0.0.emb_layers.1.ld) PASS 
+== tiny16x8c VK : out  rel_l2=2.134e-06 loss ggml=1.342959 ref=1.342960 rel=2.663e-07 lora grads: 126 tensors, overall rel_l2=2.913e-06, worst=9.045e-06 (lora.mb.0.emb_layers.1.lu) PASS 
+== tiny16x8 CPU: out  rel_l2=1.307e-06 loss ggml=1.118563 ref=1.118563 rel=1.066e-07 lora grads: 64 tensors, overall rel_l2=1.514e-06, worst=3.336e-06 (lora.mb.1.tb0.attn2.to_k.ld) PASS 
+== tiny16x8 VK : out  rel_l2=2.092e-06 loss ggml=1.118563 ref=1.118563 rel=2.131e-07 lora grads: 64 tensors, overall rel_l2=2.718e-06, worst=6.238e-06 (lora.mb.1.tb0.attn1.to_q.ld) PASS 
+== tiny8x16c CPU: out  rel_l2=9.650e-07 loss ggml=1.497777 ref=1.497777 rel=7.959e-08 lora grads: 126 tensors, overall rel_l2=1.495e-06, worst=8.201e-05 (lora.ob.2.0.emb_layers.1.ld) PASS 
+== tiny8x16c VK : out  rel_l2=1.933e-06 loss ggml=1.497776 ref=1.497777 rel=2.388e-07 lora grads: 126 tensors, overall rel_l2=2.909e-06, worst=2.230e-05 (lora.ob.2.0.emb_layers.1.ld) PASS 
+== tiny8x16 CPU: out  rel_l2=1.185e-06 loss ggml=1.274112 ref=1.274112 rel=9.356e-08 lora grads: 64 tensors, overall rel_l2=2.148e-06, worst=6.911e-06 (lora.mb.1.tb0.attn1.to_v.ld) PASS 
+== tiny8x16 VK : out  rel_l2=1.971e-06 loss ggml=1.274112 ref=1.274112 rel=1.871e-07 lora grads: 64 tensors, overall rel_l2=3.222e-06, worst=7.841e-06 (lora.mb.1.tb0.attn1.to_v.ld) PASS 
+(정사각형 tiny8 참고값: CPU ~1.8e-6, Vulkan ~3.4e-6)
+
+## 4. 메모리 계획 (--mem-plan WxH --ckpt, 잠재값 단위)
+== 64x128: [ckpt] 샘플 0개, 잠재값 64x128 (512x1024px) [ckpt mem-plan] 계산 버퍼 최대 1442.0 MiB (블록 output_blocks.2), 블록 저장 252.5 MiB [ckpt mem-plan] 예상 GPU ≈ 가중치 4900 + LoRA/AdamW/기울기 177 + 저장 252 + 계산 1442 = 6772 MiB 
+== 128x64: [ckpt] 샘플 0개, 잠재값 128x64 (1024x512px) [ckpt mem-plan] 계산 버퍼 최대 1442.0 MiB (블록 output_blocks.2), 블록 저장 252.5 MiB [ckpt mem-plan] 예상 GPU ≈ 가중치 4900 + LoRA/AdamW/기울기 177 + 저장 252 + 계산 1442 = 6772 MiB 
+== 90: [ckpt] 샘플 0개, 잠재값 90x90 (720x720px) 
+== 64: [ckpt] 샘플 0개, 잠재값 64x64 (512x512px) [ckpt mem-plan] 계산 버퍼 최대 688.9 MiB (블록 output_blocks.2), 블록 저장 126.2 MiB [ckpt mem-plan] 예상 GPU ≈ 가중치 4900 + LoRA/AdamW/기울기 177 + 저장 126 + 계산 689 = 5892 MiB 
+→ 512x1024 = 512x512의 픽셀 2배 → 계산 버퍼 2.09배, 블록 저장 2.0배. 가로·세로 바꿔도 같음
+실측 (3스텝, fp16 dynamic S=32768): 15.6 s/스텝 (fwd 3.8 bwd 11.8), buf 1069 MiB, GTT 5466 MiB, guard 합계 최대 peak_sum=7160MiB, 넘침 0

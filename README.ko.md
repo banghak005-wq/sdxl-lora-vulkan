@@ -1,6 +1,6 @@
 [English](README.md) | **한국어**
 
-# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.4
+# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.5
 
 **SDXL LoRA training with plain Vulkan (no ROCm, no CUDA), tested on an AMD Radeon 660M iGPU (6 CU, shared memory).**
 
@@ -9,7 +9,9 @@ SDXL LoRA를 학습한다. 결과 LoRA는 kohya 형식 safetensors라 stable-dif
 
 > 이 저장소의 코드와 문서는 Claude 에이전트(Anthropic)가 작성했고, 사람은 목표 설정·방향 결정·결과 판단을 맡았다. 설계 과정과 시행착오는 [for_ai.md](for_ai.md)에 그대로 남아 있다.
 
-**v0.4 새 기능: 작업 큐 웹서버** — 캐시 만들기·학습·이미지 생성을 큐에 여러 개 넣어 두면 하나씩 차례로 실행한다. 넣어 두고 다른 일을 하다 돌아와 웹에서 결과를 보고 내려받으면 된다. 실행 중 작업 즉시 강제 종료, 재시작에도 남는 큐, 임시 접속 토큰(`--token auto`), 끝난 작업 골라 삭제. 서버는 C++ 실행 파일 하나라 파이썬이 필요 없다 (아래 "3. 작업 큐 웹서버").
+**v0.5 새 기능: 직사각형(비율) 학습** — 가운데를 정사각형으로 자르는 대신 512×1024, 768×512 같은 직사각형 한 가지 크기로 학습한다: `tools/make_cache.py --width W --height H` 또는 서버 캐시 화면의 너비·높이 칸. 학습기는 원래 너비·높이를 따로 다뤘고, v0.5는 사진을 목표 비율로 잘라 SDXL 크기 조건에 실제 너비·높이를 넣는다. 직사각형 입력에서 stable-diffusion.cpp·PyTorch와 맞는지 검증했다 (아래 "v0.5 결과"). 정사각형 캐시는 v0.4와 비트 단위로 같다.
+
+v0.4 기능: **작업 큐 웹서버** — 캐시 만들기·학습·이미지 생성을 큐에 여러 개 넣어 두면 하나씩 차례로 실행한다. 넣어 두고 다른 일을 하다 돌아와 웹에서 결과를 보고 내려받으면 된다. 실행 중 작업 즉시 강제 종료, 재시작에도 남는 큐, 임시 접속 토큰(`--token auto`), 끝난 작업 골라 삭제. 서버는 C++ 실행 파일 하나라 파이썬이 필요 없다 (아래 "3. 작업 큐 웹서버").
 
 v0.3 기능: **fp16 행렬곱 학습 (손실 스케일링)** — v0.2까지는 fp16 행렬곱으로 학습하면 기울기 언더플로로 LoRA가 학습되지 않아 f32 전용이었다.
 v0.3은 손실 스케일링(dynamic)을 넣어 **fp16 행렬곱으로도 f32와 사실상 같은 LoRA**를 **1.33배 빠르게** 학습한다 (1024px 200스텝: LoRA 방향 유사도 0.999, 생성 이미지 거의 같음, 아래 "v0.3 결과").
@@ -18,6 +20,19 @@ v0.3은 손실 스케일링(dynamic)을 넣어 **fp16 행렬곱으로도 f32와 
 v0.2 기능: **합성곱 LoRA (LoCon)** — `--conv-rank N`으로 ResBlock·다운/업샘플 합성곱에도 LoRA를 건다 (kohya `conv_dim`과 같은 규칙·같은 파일 형식).
 옵션을 안 주면 v0.1과 똑같이 동작한다 (같은 seed에서 학습 손실이 비트 단위로 같음을 확인).
 그 밖의 변경: `tools/guard.sh`(메모리 감시)가 LXC 안에서 멀쩡한 작업을 종료시키던 측정 오류 수정 (아래 5절).
+
+## v0.5 결과: 직사각형 학습 (1:2 세로)
+같은 강아지 사진 5장, 같은 설정(500스텝, fp16, seed 42)으로 **512×1024**(사진 가운데를 1:2로 자름) LoRA와, 비교용으로 픽셀 수가 거의 같은 정사각형 **704×704** LoRA를 학습했다. 생성은 학습에 없던 1:2 세로 **704×1408**(약 100만 픽셀)에서 같은 프롬프트·seed로.
+
+| 열: LoRA 없음 / 정사각형 704 LoRA / 512×1024 LoRA. 행: `a photo of sks dog on a sunny beach` / `a full body photo of sks dog standing on a mountain trail` / `a photo of sks dog sitting on a red armchair` (seed 42) |
+|---|
+| ![](docs/images/rect_v05_704x1408_s42.png) |
+
+- 두 LoRA 모두 학습이 됐다: LoRA를 건 18장 모두 학습한 코기가 나오고, LoRA 없는 9장에는 한 장도 없다. 극단적인 1:2 비율에서도 개가 복제되거나 늘어나지 않는다
+- **이 데이터에서는 1:2로 학습한 것이 정사각형 학습보다 눈에 띄게 낫지 않다.** 원본 사진이 거의 정사각형이라 1:2로 자르면 양옆을 버리게 되고, 비율은 생성할 때 SDXL이 알아서 처리한다. v0.5가 보여 주는 것은 직사각형 학습이 *정확하고* 정사각형만큼 학습된다는 것까지다. 도움이 되는지는 세로·가로로 긴 원본이 있는 데이터로 봐야 한다. 두 LoRA 모두 과적합 기미가 있다 (배경이 약해지고, "빨간 안락의자"가 학습 사진의 주황 배경 쪽으로 끌려 빨간 벽처럼 나옴)
+- 직사각형 입력 정확도 (256×512): UNet 출력 vs stable-diffusion.cpp 상대 오차 2.3e-4 (정사각형과 같음. 입력을 전치해 넣으면 오차 213배 → 축이 바뀌면 이 검사가 잡음). 축소판 UNet vs PyTorch 8/8 PASS (세로·가로 × LoRA·LoCon × CPU·Vulkan). 체크포인팅 기울기 = 전체 그래프 기울기 (4.7e-7)
+- 512×1024 속도·메모리: 스텝당 21초, GTT 5.5GiB, 합계 최대 7.7GiB (`--mem-plan 64x128 --ckpt` 예측: 계산 버퍼가 512²의 2.09배). 그림 더 보기: [seed 7](docs/images/rect_v05_704x1408_s7.png), [512×1024로 생성](docs/images/rect_v05_512x1024_s42.png). 상세: [`verification/`](verification/README.md)
+- 하다가 찾은 것: 512×1024 그림을 Vulkan VAE로 인코드하자 GPU가 리셋됐다 (`ErrorDeviceLost`, sd.cpp 쪽). 캐시 만들기는 이제 512×512 픽셀을 넘으면 자동으로 CPU VAE를 쓴다
 
 ## v0.4 결과: 작업 큐 서버로 처음부터 끝까지
 강아지 사진 5장으로 **캐시 만들기 → 학습(512px, 500스텝) → 생성 3장**을 서버 큐에 한꺼번에 넣고 손대지 않았다. 전부 이 서버를 통해서만 실행했다.
@@ -31,7 +46,7 @@ v0.2 기능: **합성곱 LoRA (LoCon)** — `--conv-rank N`으로 ResBlock·다�
 - 학습 63분(스텝당 7.5초, 넘침 0), 768px 생성 장당 약 5분, 메모리 합계 최대 8.0GiB. 학습한 코기(큰 귀, 얼굴 흰 줄)가 나오고 장면 지시도 따른다. 양동이 그림의 주황 배경은 학습 사진 배경을 따라간 것 (사진 5장·저해상도 학습의 한계, v0.1의 384px 학습과 같은 현상)
 - **서버로 해도 결과가 같은지**: 서버 학습 LoRA = 명령줄 학습 LoRA **비트 일치**, 서버 생성 그림 = sd-cli 직접 실행 그림 **픽셀 일치**, 서버가 직접 만드는 캐시 = 기존 파이썬 스크립트 캐시 **비트 일치**
 - **강제 종료**: 실제 학습 중 kill → 0.5초 안에 프로세스 그룹 전체 종료, GPU 메모리(GTT) 4.7GiB → 0 반환
-- 서버 동작 시험 56항목 통과 (가짜 학습기로, GPU 없이 누구나 돌려 볼 수 있음). 상세: [`verification/`](verification/README.md)
+- 서버 동작 시험 56항목 통과 (가짜 학습기로, GPU 없이 누구나 돌려 볼 수 있음. v0.5에서는 61항목). 상세: [`verification/v0.4/`](verification/v0.4/README.md)
 
 ## v0.3 결과: fp16 행렬곱 학습 (손실 스케일링)
 v0.2에서 실패했던 실험(강아지 5장, 1024px, 200스텝, seed 1, rank 8)을 **같은 조건**으로 v0.3에서 다시 했다. 생성은 sd.cpp 1024px, seed 42.
@@ -164,7 +179,7 @@ patches/get_ggml.sh ggml                 # ggml(eeda9ec4) 받기 + 이 프로젝
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_DIR=ggml
 cmake --build build -j4                  # build/sdxl_lora, build/sdxl_lora_server, build/tinyunet
 ```
-빌드된 x86-64 Linux 실행 파일(`sdxl_lora`, `sdxl_lora_server`)은 [Releases](../../releases)에 있다 (ggml 정적 링크, glibc 2.41에서 빌드). 받은 파일은 `bin/`에 두면 아래 예시 경로와 맞는다. v0.4 묶음에는 서버가 쓰는 메모리 감시 스크립트 `tools/guard.sh`도 들어 있다 (실행 파일 옆 `tools/`를 자동으로 찾음). 실행에 필요한 시스템 라이브러리: `libvulkan1`, `libgomp1`, `libstdc++6` + GPU의 Vulkan 드라이버. glibc가 더 오래된 배포판이면 소스에서 빌드.
+빌드된 x86-64 Linux 실행 파일(`sdxl_lora`, `sdxl_lora_server`)은 [Releases](../../releases)에 있다 (ggml 정적 링크, glibc 2.41에서 빌드). 받은 파일은 `bin/`에 두면 아래 예시 경로와 맞는다. 릴리스 묶음(v0.4부터)에는 서버가 쓰는 메모리 감시 스크립트 `tools/guard.sh`도 들어 있다 (실행 파일 옆 `tools/`를 자동으로 찾음). 실행에 필요한 시스템 라이브러리: `libvulkan1`, `libgomp1`, `libstdc++6` + GPU의 Vulkan 드라이버. glibc가 더 오래된 배포판이면 소스에서 빌드.
 빌드 의존(Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. 빌드·사용·문제 해결의 상세는 [for_ai.md](for_ai.md) 1.11~1.20.
 
 ## Docker로 실행 (v0.3)
@@ -220,10 +235,13 @@ docker run --rm $GPU $VOL -w /work sdxl-vulkan-env \
 ### 1. 데이터 캐시 (이미지 → 잠재값, 캡션 → 텍스트 조건)
 학습 그래프에는 UNet만 들어간다. VAE/텍스트 인코더는 sd.cpp로 미리 한 번 돌려 `.npy`로 저장한다.
 ```sh
-# 이미지 폴더: 그림 파일 + (선택) 같은 이름의 .txt 캡션. 가운데를 정사각형으로 잘라 --size로 줄인다
+# 이미지 폴더: 그림 파일 + (선택) 같은 이름의 .txt 캡션.
+# 가운데를 목표 비율로 가장 크게 잘라 --size(정사각형) 또는 --width x --height로 줄인다
 python3 tools/make_cache.py dataset/dog cache/dog1024 --size 1024 --caption "a photo of sks dog" \
-    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors \
-    --vae-backend cpu    # 1024px VAE 인코딩은 GPU 메모리를 많이 써서 CPU 권장
+    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors
+# v0.5: 직사각형 한 가지 크기 (64의 배수. 한 번의 학습에선 모든 샘플이 같은 크기여야 함)
+python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog" --sd-cli /path/to/sd-cli
+# --vae-backend auto(기본): 512x512 픽셀을 넘으면 CPU VAE (큰 Vulkan VAE 인코드는 GPU를 멈추게/리셋시킬 수 있음), 아니면 Vulkan. cpu|vulkan으로 강제
 ```
 결과: `<이름>.latent.npy`, `<이름>.crossattn.npy`, `<이름>.vector.npy`, 확인용 `<이름>.check.png`, `captions.txt`
 
@@ -309,7 +327,7 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```
 | 엔드포인트 | 내용 |
 |---|---|
-| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, `caption`, `prefix`, `vae_backend`:"cpu") / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`·`height` 1024 (64의 배수), `steps` 20, `cfg` 7, `seed` 42). 경로 존재는 **작업이 시작될 때** 검사 → 앞 작업이 만들 캐시·LoRA를 뒤 작업이 써도 된다 |
+| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0이면 `size`, 기본 `dst`는 `cache/<폴더>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (기본: 자동, 512×512 픽셀 넘으면 CPU)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`·`height` 1024 (64의 배수), `steps` 20, `cfg` 7, `seed` 42). 경로 존재는 **작업이 시작될 때** 검사 → 앞 작업이 만들 캐시·LoRA를 뒤 작업이 써도 된다 |
 | `GET /api/jobs`, `GET /api/jobs/<id>`, `GET /api/jobs/<id>/log` | 목록, 상세(로그 끝 60줄, 결과 파일), 전체 로그 |
 | `POST /api/jobs/<id>/cancel`, `/kill`, `/move` (`{"dir":"up"/"down"/"top"}`), `/remove` (`{"delete_files":bool}`) | 취소, 강제 종료, 대기 순서 바꾸기, 끝난 작업 지우기 |
 | `POST /api/jobs/remove-many` | `{"ids":[…], "delete_files":bool}`. 대기·실행 중인 작업은 건너뜀. 파일 삭제는 **그 작업이 만든 파일만** (LoRA와 `_s<스텝>` 중간 저장본, 생성 그림·로그, 캐시의 `.npy`·`.check.png`·`cache.dgl`·`captions.txt`). 원본 사진은 지우지 않음 |
@@ -322,6 +340,7 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```sh
 SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # LoRA 없음
 SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # LoRA 있음
+SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: 너비x높이
 python3 tools/gallery.py out/eval     # 같은 프롬프트를 나란히 놓은 index.html
 ```
 sd-cli에 직접 걸 때는 `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (미리 합치는 기본 방식보다 메모리 약 2GiB 적음).
@@ -329,19 +348,19 @@ sd-cli에 직접 걸 때는 `--lora-model-dir out -p "...<lora:dog:1>" --lora-ap
 ### 5. 검증 / 진단 도구
 | 명령 | 하는 일 |
 |---|---|
-| `build/tinyunet tests/tiny8.gguf [--backend vulkan] [--native all]` | 축소판 UNet의 순전파/LoRA 기울기를 PyTorch 정답과 비교 (정답은 `python3 tests/ref_tiny_unet.py --out tests/tiny8.gguf --size 8 [--conv-lora]`로 생성. `--conv-lora`: LoCon 포함). `--compare`: 연산별 Vulkan vs CPU 자체 오차 |
-| `sdxl_lora --check-ref <폴더> [--lora x]` | 실제 SDXL UNet 출력을 sd.cpp 기준값과 비교 (기준값: `tools/ref_unet.dgl`을 `sd-cli -M dgl`로 실행) |
+| `build/tinyunet tests/tiny8.gguf [--backend vulkan] [--native all]` | 축소판 UNet의 순전파/LoRA 기울기를 PyTorch 정답과 비교 (정답은 `python3 tests/ref_tiny_unet.py --out tests/tiny8.gguf --size 8 [--height 16] [--conv-lora]`로 생성. `--conv-lora`: LoCon 포함, **v0.5** `--height`: 직사각형, 이때 `--size`는 너비). `--compare`: 연산별 Vulkan vs CPU 자체 오차 |
+| `sdxl_lora --check-ref <폴더> [--lora x]` | 실제 SDXL UNet 출력을 sd.cpp 기준값과 비교 (기준값: `tools/ref_unet.dgl`을 `sd-cli -M dgl`로 실행. 크기는 안의 `width`/`height`와 잠재값 `lw`/`lh` = 너비/8, 높이/8) |
 | `sdxl_lora --train <폴더> --grad-check` | 체크포인팅 기울기 = 전체 그래프 기울기 확인 (2번째 스텝에서 비교) |
-| `sdxl_lora --mem-plan <잠재값 한 변> [--ckpt] [--native all]` | GPU 없이 학습 그래프 메모리 계산 (64 = 512px, 128 = 1024px) |
+| `sdxl_lora --mem-plan <잠재값 한 변 \| WxH> [--ckpt] [--native all]` | GPU 없이 학습 그래프 메모리 계산 (64 = 512px, 128 = 1024px, **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | N번째 스텝에서 처음 비유한 값이 나오는 노드 찾기 (체크포인팅 없는 모드). **v0.3**: 역전파 노드까지 검사 |
-| `python3 tests/test_server.py build/sdxl_lora_server` | **v0.4** 작업 큐 서버 시험 56항목 (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
+| `python3 tests/test_server.py build/sdxl_lora_server` | 작업 큐 서버 시험 **61항목** (v0.4 56항목 + v0.5 직사각형 캐시·VAE 자동 선택) (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
 | `tools/guard.sh <로그> <명령>` | iGPU용 메모리 감시: GTT + 시스템 used 합이 `GUARD_LIMIT_MIB`를 넘으면 명령 종료. **v0.2**: LXC 컨테이너 안에서는 used를 `free -m` 대신 cgroup `memory.stat`(anon+kernel+shmem)에서 읽음 (호스트 직접 실행은 그대로 `free`) — LXC(lxcfs)의 `free`는 GPU로 모델을 올리는 순간 수 GiB 거짓으로 튀어 멀쩡한 작업을 종료시켰음 (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## 알려진 제한 (v0.4)
-- 배치 1, 정사각형 한 해상도 (비율 버킷 없음), UNet LoRA만 (텍스트 인코더 LoRA 없음). 트랜스포머 안의 proj_in/out·ff Linear는 대상 아님 (kohya 기본값은 포함)
+## 알려진 제한 (v0.5)
+- 배치 1, 학습 한 번에 해상도 하나 (정사각형 또는 v0.5부터 직사각형 하나. 여러 비율을 섞는 비율 버킷 없음), UNet LoRA만 (텍스트 인코더 LoRA 없음). 트랜스포머 안의 proj_in/out·ff Linear는 대상 아님 (kohya 기본값은 포함)
 - 모듈별 rank/alpha는 두 묶음(어텐션·1x1·Linear / 3x3 합성곱)만. kohya `block_dims` 같은 블록별 rank 없음
 - fp16 행렬곱 학습(v0.3)은 1024px 어텐션 LoRA 200스텝, 256px LoCon 40스텝으로 검증. 가중치·활성값 저장은 그대로(가중치 f16, 활성값 f32)라 메모리는 f32 학습과 같다 — 빨라질 뿐 메모리는 안 줄어듦
-- 1024px 장시간 학습에서 스텝 시간이 약 15% 늘어나는 현상 (원인 미확정)
+- v0.5 학습(512×1024, 704²)에서 시작 약 90초 뒤 스텝 시간이 약 1.4배로 늘어나는 현상 (재현됨, 컨테이너에서 보이는 GPU 클럭·온도로는 설명 안 됨, 원인 미확정). 이전: 1024px 장시간 학습에서 약 15% 증가
 - 학습 데이터 캐시와 결과 확인에 stable-diffusion.cpp `sd-cli`가 필요 (서버의 캐시·생성 작업도 `--sd-cli`로 이것을 씀)
 - 서버는 한 번에 작업 하나 (GPU 메모리). 배치 생성은 작업 여러 개로(웹의 "장 수"가 seed를 1씩 늘려 여러 작업을 넣음). 사용자 계정 구분 없음(토큰 하나)
 - 검증한 GPU는 Radeon 660M (RADV) 하나

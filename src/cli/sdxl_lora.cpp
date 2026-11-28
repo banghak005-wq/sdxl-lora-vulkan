@@ -2,7 +2,7 @@
 //
 // 모드:
 //   --check-ref <dir>  : sd.cpp(DGL, trainer/dgl/ref_unet.dgl)가 만든 기준값으로 UNet 순전파 비교
-//   --mem-plan <잠재값 한 변> : 학습 그래프 계산 버퍼 크기와 역전파용 활성값 내역 (GPU/할당 없이)
+//   --mem-plan <잠재값 한 변 | W x H> (v0.5: 96x64 = 768x512px 직사각형) : 학습 그래프 계산 버퍼 크기와 역전파용 활성값 내역 (GPU/할당 없이)
 //   --train <dir>      : 캐시된 샘플(<이름>.latent.npy / .crossattn.npy / .vector.npy)로 LoRA 학습
 //                        --steps N --lr F --rank R --alpha A --seed S --out <lora.safetensors> --save-every N
 //                        --conv-rank R --conv-alpha A (LoCon: ResBlock/다운·업샘플 합성곱에도 LoRA, kohya conv_dim과 같음)
@@ -47,7 +47,8 @@ struct Opts {
     int                   threads  = 8;
     // 학습
     std::string train_dir;
-    int         mem_plan = 0;  // 잠재값 한 변 (64 = 512px)
+    int         mem_plan = 0;  // 잠재값 너비 (64 = 512px)
+    int         mem_plan_h = 0;  // 잠재값 높이 (v0.5, "WxH"로 주면. 한 변만 주면 = mem_plan)
     bool        ckpt       = false;  // 그래디언트 체크포인팅 (블록 단위 재계산)
     bool        grad_check = false;  // 체크포인팅 기울기 vs 전체 그래프 기울기 비교 (2번째 스텝에서 비교 후 종료)
     std::string lora_in;  // --check-ref에 걸 kohya LoRA
@@ -606,7 +607,7 @@ static std::string op_key(const ggml_tensor * t) {
 }
 
 static int mem_plan(const Opts & O) {
-    const int64_t S = O.mem_plan;
+    const int64_t S = O.mem_plan, SH = O.mem_plan_h;
     StFile        st(O.model);
     UNetWeights   w;
     w.load(st, nullptr);
@@ -616,11 +617,11 @@ static int mem_plan(const Opts & O) {
 
     const size_t   GS = 131072;
     ggml_context * C  = ggml_init({ggml_tensor_overhead() * GS + ggml_graph_overhead_custom(GS, true), nullptr, true});
-    ggml_tensor * in_x     = ggml_new_tensor_4d(C, GGML_TYPE_F32, S, S, 4, 1);
+    ggml_tensor * in_x     = ggml_new_tensor_4d(C, GGML_TYPE_F32, S, SH, 4, 1);
     ggml_tensor * in_t     = ggml_new_tensor_1d(C, GGML_TYPE_F32, 1);
     ggml_tensor * in_ctx   = ggml_new_tensor_2d(C, GGML_TYPE_F32, 2048, 77);
     ggml_tensor * in_y     = ggml_new_tensor_2d(C, GGML_TYPE_F32, 2816, 1);
-    ggml_tensor * in_noise = ggml_new_tensor_4d(C, GGML_TYPE_F32, S, S, 4, 1);
+    ggml_tensor * in_noise = ggml_new_tensor_4d(C, GGML_TYPE_F32, S, SH, 4, 1);
     for (ggml_tensor * i : {in_x, in_t, in_ctx, in_y, in_noise}) ggml_set_input(i);
     UNetBuilder B;
     B.C          = C;
@@ -693,7 +694,7 @@ static int mem_plan(const Opts & O) {
     }
     std::sort(rows.rbegin(), rows.rend());
 
-    printf("mem-plan: 잠재값 %lldx%lld (%lldpx), native=[", (long long) S, (long long) S, (long long) S * 8);
+    printf("mem-plan: 잠재값 %lldx%lld (%lldx%lldpx), native=[", (long long) S, (long long) SH, (long long) S * 8, (long long) SH * 8);
     for (auto & n : O.native) printf("%s ", n.c_str());
     printf("] conv_f16=%d rank=%d conv_rank=%d\n", O.conv_f16, O.rank, O.conv_rank);
     printf("nodes fwd=%d total=%d\n", n_fwd, n_all);
@@ -715,7 +716,7 @@ static int train(const Opts & O, ggml_backend_t backend) {
     for (auto & s : data) {
         if (s.latent.shape[2] != H || s.latent.shape[3] != Wd) throw std::runtime_error("샘플 크기가 다름: " + s.name);
     }
-    printf("샘플 %zu개, 잠재값 %lldx%lld (%lldpx)\n", data.size(), (long long) Wd, (long long) H, (long long) Wd * 8);
+    printf("샘플 %zu개, 잠재값 %lldx%lld (%lldx%lldpx)\n", data.size(), (long long) Wd, (long long) H, (long long) Wd * 8, (long long) H * 8);
 
     std::mt19937 rng(O.seed);
     StFile       st(O.model);
@@ -907,14 +908,14 @@ static int train_ckpt(const Opts & O, ggml_backend_t backend_in) {
     const bool          meta = O.mem_plan > 0;  // --mem-plan --ckpt: 할당 없이 크기만
     ggml_backend_t      backend = meta ? nullptr : backend_in;
     std::vector<Sample> data;
-    int64_t             H = O.mem_plan, Wd = O.mem_plan, M = 77, CTX = 2048, ADM = 2816;
+    int64_t             H = O.mem_plan_h, Wd = O.mem_plan, M = 77, CTX = 2048, ADM = 2816;
     if (!meta) {
         data = load_samples(O.train_dir);
         if (data.empty()) throw std::runtime_error("샘플 없음: " + O.train_dir);
         H = data[0].latent.shape[2], Wd = data[0].latent.shape[3];
         M = data[0].crossattn.shape[1], CTX = data[0].crossattn.shape[2], ADM = data[0].vector.numel();
     }
-    printf("[ckpt] 샘플 %zu개, 잠재값 %lldx%lld (%lldpx)\n", data.size(), (long long) Wd, (long long) H, (long long) Wd * 8);
+    printf("[ckpt] 샘플 %zu개, 잠재값 %lldx%lld (%lldx%lldpx)\n", data.size(), (long long) Wd, (long long) H, (long long) Wd * 8, (long long) H * 8);
 
     std::mt19937 rng(O.seed);
     StFile       st(O.model);
@@ -1286,7 +1287,12 @@ int main(int argc, char ** argv) {
         else if (a == "--check-ref") O.check_ref = next();
         else if (a == "--conv-f16") O.conv_f16 = true;
         else if (a == "--train") O.train_dir = next();
-        else if (a == "--mem-plan") O.mem_plan = atoi(next().c_str());
+        else if (a == "--mem-plan") {
+            const std::string v = next();
+            const auto        x = v.find('x');
+            O.mem_plan   = atoi(v.c_str());
+            O.mem_plan_h = x == std::string::npos ? O.mem_plan : atoi(v.c_str() + x + 1);
+        }
         else if (a == "--ckpt") O.ckpt = true;
         else if (a == "--grad-check") { O.ckpt = true; O.grad_check = true; }
         else if (a == "--lora" || a == "--resume") O.lora_in = next();

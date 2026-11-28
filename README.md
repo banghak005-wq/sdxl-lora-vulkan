@@ -1,6 +1,6 @@
 **English** | [한국어](README.ko.md)
 
-# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.4)
+# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.5)
 
 **Train SDXL LoRAs on an AMD GPU without ROCm.** This project implements SDXL UNet training (forward, backward and AdamW) on top of [ggml](https://github.com/ggml-org/ggml) and runs it with **plain Vulkan**, so it works on GPUs that ROCm does not support, including integrated graphics. It was developed and tested on an **AMD Radeon 660M iGPU** (6 CUs, shared system memory).
 
@@ -11,7 +11,9 @@
 
 > The code and documentation in this repository were written by a Claude agent (Anthropic); the human author set the goals, made the decisions and judged the results. The full design log, including the mistakes, is in [for_ai.md](for_ai.md) (Korean).
 
-**New in v0.4: job-queue web server.** Queue up cache building, training and image generation and they run one after another. Leave it running, come back, and view and download the results in the browser. Kill a running job instantly, the queue survives restarts, temporary access tokens (`--token auto`), select and delete finished jobs. The server is a single C++ binary, so no Python is needed (see "3. Job-queue web server").
+**New in v0.5: non-square (aspect-ratio) training.** Train at one rectangular size such as 512×1024 or 768×512 instead of a center-cropped square: `tools/make_cache.py --width W --height H`, or the width/height fields of the server's cache form. The trainer already handled width and height separately; v0.5 crops the photos to the target aspect ratio and passes the real width and height to SDXL's size conditioning. Verified on non-square inputs against stable-diffusion.cpp and PyTorch (see "v0.5 results"). Square caches are bit-identical to v0.4.
+
+v0.4 feature: **job-queue web server.** Queue up cache building, training and image generation and they run one after another. Leave it running, come back, and view and download the results in the browser. Kill a running job instantly, the queue survives restarts, temporary access tokens (`--token auto`), select and delete finished jobs. The server is a single C++ binary, so no Python is needed (see "3. Job-queue web server").
 
 v0.3 feature: **fp16 matmul training (loss scaling).** Up to v0.2, training with fp16 matrix multiplication silently failed (gradient underflow: the LoRA did not learn), so only f32 was usable.
 v0.3 adds dynamic loss scaling, and **fp16 training now produces practically the same LoRA as f32, 1.33× faster** (1024px, 200 steps: LoRA direction similarity 0.999, near-identical images; see "v0.3 results").
@@ -20,6 +22,19 @@ It is enabled automatically when `GGML_VK_DISABLE_F16=1` is not set. f32 trainin
 v0.2 feature: **convolution LoRA (LoCon)**. `--conv-rank N` also puts LoRA on the ResBlock and down/upsampling convolutions (same rules and file format as kohya `conv_dim`).
 Without the option it behaves exactly like v0.1 (verified: bit-identical training loss with the same seed).
 Also in v0.2: fixed a measurement error that made `tools/guard.sh` (memory guard) kill healthy jobs inside LXC (see section 5 of Usage).
+
+## v0.5 results: non-square training (1:2 portrait)
+Same 5 dog photos and settings (500 steps, fp16, seed 42): one LoRA trained at **512×1024** (photos center-cropped to 1:2) and, for comparison, one trained at a square **704×704** (almost the same pixel count). Images generated at **704×1408**, a 1:2 portrait size not used in training (about 1 megapixel), with the same prompts and seeds.
+
+| Columns: without LoRA / square 704 LoRA / 512×1024 LoRA. Rows: `a photo of sks dog on a sunny beach` / `a full body photo of sks dog standing on a mountain trail` / `a photo of sks dog sitting on a red armchair` (seed 42) |
+|---|
+| ![](docs/images/rect_v05_704x1408_s42.png) |
+
+- Both LoRAs learned the dog: all 18 LoRA images show the trained corgi, none of the 9 images without LoRA do. At the extreme 1:2 ratio the dog is not duplicated or stretched
+- **On this data, training at 1:2 is not visibly better than training square.** The source photos are almost square, so a 1:2 crop throws away the sides, and SDXL itself handles the aspect ratio at generation time. What v0.5 shows is that non-square training is *correct* and learns as well as square training; whether it helps needs data with tall or wide originals. Both LoRAs overfit somewhat (weaker backgrounds; the "red armchair" turns into a red backdrop, pulled toward the orange backdrop of the training photos)
+- Accuracy on non-square input (256×512): UNet output vs stable-diffusion.cpp, relative error 2.3e-4 (same as square; feeding the input transposed gives 213× the error, so the check catches swapped axes). Reduced UNet vs PyTorch: 8/8 PASS (portrait/landscape × LoRA/LoCon × CPU/Vulkan). Checkpointing gradients = full-graph gradients within 4.7e-7
+- Speed/memory at 512×1024: 21 s/step, GTT 5.5 GiB, peak total 7.7 GiB (`--mem-plan 64x128 --ckpt` predicts 2.09× the compute buffer of 512²). More images: [seed 7](docs/images/rect_v05_704x1408_s7.png), [at 512×1024](docs/images/rect_v05_512x1024_s42.png). Details: [`verification/`](verification/README.md)
+- Found along the way: encoding a 512×1024 image with the Vulkan VAE reset the GPU (`ErrorDeviceLost`, in sd.cpp). The cache builder now uses the CPU VAE automatically above 512×512 pixels
 
 ## v0.4 results: end to end through the job server
 With 5 dog photos, **build cache → train (512px, 500 steps) → generate 3 images** were queued at once and left alone. Everything ran through this server only.
@@ -33,7 +48,7 @@ With 5 dog photos, **build cache → train (512px, 500 steps) → generate 3 ima
 - Training took 63 min (7.5 s/step, no overflows), 768px generation about 5 min per image, peak total memory 8.0 GiB. The trained corgi (big ears, white stripe on the face) appears and the scene in the prompt is followed. The orange background in the bucket image comes from the training photos (a limit of 5 photos at low resolution, the same as v0.1's 384px training)
 - **Same results through the server**: server-trained LoRA = CLI-trained LoRA **bit-identical**; server-generated image = image from running sd-cli directly, **pixel-identical**; the cache the server builds itself = the cache from the old Python script, **bit-identical**
 - **Kill**: killing a real training job ends the whole process group within 0.5 s and GPU memory (GTT) goes from 4.7 GiB back to 0
-- 56 server tests pass (with a fake trainer, so anyone can run them without a GPU). Details: [`verification/`](verification/README.md)
+- 56 server tests pass (with a fake trainer, so anyone can run them without a GPU; 61 in v0.5). Details: [`verification/v0.4/`](verification/v0.4/README.md)
 
 ## v0.3 results: fp16 matmul training (loss scaling)
 The experiment that failed in v0.2 (5 dog images, 1024px, 200 steps, seed 1, rank 8) was repeated in v0.3 **under the same conditions**. Generation: sd.cpp, 1024px, seed 42.
@@ -166,7 +181,7 @@ patches/get_ggml.sh ggml                 # fetch ggml (eeda9ec4) and apply this 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_DIR=ggml
 cmake --build build -j4                  # build/sdxl_lora, build/sdxl_lora_server, build/tinyunet
 ```
-Prebuilt x86-64 Linux binaries (`sdxl_lora`, `sdxl_lora_server`) are in [Releases](../../releases) (ggml statically linked, built on glibc 2.41). Put them in `bin/` to match the example paths below. The v0.4 archive also contains `tools/guard.sh`, the memory guard the server uses (found automatically in `tools/` next to the binary). Runtime requirements: `libvulkan1`, `libgomp1`, `libstdc++6` and your GPU's Vulkan driver. On distributions with an older glibc, build from source.
+Prebuilt x86-64 Linux binaries (`sdxl_lora`, `sdxl_lora_server`) are in [Releases](../../releases) (ggml statically linked, built on glibc 2.41). Put them in `bin/` to match the example paths below. The release archive (since v0.4) also contains `tools/guard.sh`, the memory guard the server uses (found automatically in `tools/` next to the binary). Runtime requirements: `libvulkan1`, `libgomp1`, `libstdc++6` and your GPU's Vulkan driver. On distributions with an older glibc, build from source.
 Build dependencies (Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. More on building, usage and troubleshooting: [for_ai.md](for_ai.md) 1.11–1.20.
 
 ## Run with Docker (v0.3)
@@ -222,10 +237,13 @@ docker run --rm $GPU $VOL -w /work sdxl-vulkan-env \
 ### 1. Build the data cache (images → latents, captions → text conditioning)
 Only the UNet is in the training graph. The VAE and text encoders are run once in advance with sd.cpp and saved as `.npy`.
 ```sh
-# image folder: image files + optional .txt captions with the same name. Center-cropped to a square and resized to --size
+# image folder: image files + optional .txt captions with the same name.
+# Center-cropped (as large as possible) to the target aspect ratio and resized to --size (square) or --width x --height
 python3 tools/make_cache.py dataset/dog cache/dog1024 --size 1024 --caption "a photo of sks dog" \
-    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors \
-    --vae-backend cpu    # 1024px VAE encoding uses a lot of GPU memory, CPU recommended
+    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors
+# v0.5: one rectangular size (multiples of 64; all samples of a run must have the same size)
+python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog" --sd-cli /path/to/sd-cli
+# --vae-backend auto (default): CPU VAE above 512x512 pixels (large Vulkan VAE encodes can crash/reset the GPU), else Vulkan. cpu|vulkan to force
 ```
 Output: `<name>.latent.npy`, `<name>.crossattn.npy`, `<name>.vector.npy`, a preview `<name>.check.png`, and `captions.txt`
 
@@ -312,7 +330,7 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```
 | Endpoint | Description |
 |---|---|
-| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, `caption`, `prefix`, `vae_backend`:"cpu") / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`/`height` 1024 (multiples of 64), `steps` 20, `cfg` 7, `seed` 42). Whether paths exist is checked **when the job starts**, so a job can use a cache or LoRA that an earlier queued job will create |
+| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0 = `size`; default `dst` becomes `cache/<folder>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (default: auto, CPU above 512×512 pixels)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`/`height` 1024 (multiples of 64), `steps` 20, `cfg` 7, `seed` 42). Whether paths exist is checked **when the job starts**, so a job can use a cache or LoRA that an earlier queued job will create |
 | `GET /api/jobs`, `GET /api/jobs/<id>`, `GET /api/jobs/<id>/log` | list, details (last 60 log lines, result files), full log |
 | `POST /api/jobs/<id>/cancel`, `/kill`, `/move` (`{"dir":"up"/"down"/"top"}`), `/remove` (`{"delete_files":bool}`) | cancel, kill, reorder queued jobs, remove a finished job |
 | `POST /api/jobs/remove-many` | `{"ids":[…], "delete_files":bool}`. Queued and running jobs are skipped. File deletion only removes **files that job created** (the LoRA and its `_s<step>` checkpoints, generated image and log, the cache's `.npy`, `.check.png`, `cache.dgl`, `captions.txt`). Source photos are never deleted |
@@ -325,6 +343,7 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```sh
 SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # without LoRA
 SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # with LoRA
+SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: WIDTHxHEIGHT
 python3 tools/gallery.py out/eval     # index.html with the same prompts side by side
 ```
 To use it directly with sd-cli: `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (about 2 GiB less memory than the default merge mode).
@@ -332,19 +351,19 @@ To use it directly with sd-cli: `--lora-model-dir out -p "...<lora:dog:1>" --lor
 ### 5. Verification / diagnostic tools
 | Command | What it does |
 |---|---|
-| `build/tinyunet tests/tiny8.gguf [--backend vulkan] [--native all]` | compares the forward pass and LoRA gradients of a reduced UNet with a PyTorch reference (generate it with `python3 tests/ref_tiny_unet.py --out tests/tiny8.gguf --size 8 [--conv-lora]`; `--conv-lora` includes LoCon). `--compare`: per-op Vulkan vs CPU error |
-| `sdxl_lora --check-ref <dir> [--lora x]` | compares the real SDXL UNet output with an sd.cpp reference (made by running `tools/ref_unet.dgl` with `sd-cli -M dgl`) |
+| `build/tinyunet tests/tiny8.gguf [--backend vulkan] [--native all]` | compares the forward pass and LoRA gradients of a reduced UNet with a PyTorch reference (generate it with `python3 tests/ref_tiny_unet.py --out tests/tiny8.gguf --size 8 [--height 16] [--conv-lora]`; `--conv-lora` includes LoCon, **v0.5** `--height` makes it non-square with `--size` as the width). `--compare`: per-op Vulkan vs CPU error |
+| `sdxl_lora --check-ref <dir> [--lora x]` | compares the real SDXL UNet output with an sd.cpp reference (made by running `tools/ref_unet.dgl` with `sd-cli -M dgl`; set `width`/`height` and the latent size `lw`/`lh` = width/8, height/8 inside it) |
 | `sdxl_lora --train <dir> --grad-check` | checks checkpointing gradients = full-graph gradients (compared at step 2) |
-| `sdxl_lora --mem-plan <latent side> [--ckpt] [--native all]` | computes training-graph memory without a GPU (64 = 512px, 128 = 1024px) |
+| `sdxl_lora --mem-plan <latent side \| WxH> [--ckpt] [--native all]` | computes training-graph memory without a GPU (64 = 512px, 128 = 1024px; **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | finds the first node that produces a non-finite value at step N (non-checkpointing mode). **v0.3**: also checks backward nodes |
-| `python3 tests/test_server.py build/sdxl_lora_server` | **v0.4** job-server tests, 56 checks with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
+| `python3 tests/test_server.py build/sdxl_lora_server` | job-server tests, **61 checks** (v0.4: 56, v0.5 adds non-square cache and automatic VAE backend) with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
 | `tools/guard.sh <log> <cmd>` | memory guard for iGPUs: kills the command when GTT + system used exceeds `GUARD_LIMIT_MIB`. **v0.2**: inside an LXC container, "used" is read from cgroup `memory.stat` (anon+kernel+shmem) instead of `free -m` (unchanged when run directly on a host). In LXC (lxcfs), `free` jumped by several GiB while a model was being uploaded to the GPU and killed healthy jobs (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## Known limitations (v0.4)
-- Batch size 1, a single square resolution (no aspect-ratio buckets), UNet LoRA only (no text-encoder LoRA). The proj_in/out and ff Linear layers inside the transformers are not targeted (kohya's default includes them)
+## Known limitations (v0.5)
+- Batch size 1, one resolution per training run (square or, since v0.5, one rectangle; no aspect-ratio buckets that mix several ratios), UNet LoRA only (no text-encoder LoRA). The proj_in/out and ff Linear layers inside the transformers are not targeted (kohya's default includes them)
 - Only two groups of per-module rank/alpha (attention, 1x1 and Linear / 3x3 convolution). No per-block rank like kohya's `block_dims`
 - fp16 matmul training (v0.3) was verified with a 1024px attention LoRA for 200 steps and a 256px LoCon for 40 steps. Weights and activations are stored as before (f16 weights, f32 activations), so memory is the same as f32 training: it is faster, not smaller
-- Step time increases by about 15% in long 1024px runs (cause unknown)
+- Step time rises by about 1.4× roughly 90 seconds into the v0.5 runs (512×1024 and 704², reproducible; not explained by the GPU clocks and temperature visible from inside the container; cause unknown). Earlier: about +15% in long 1024px runs
 - stable-diffusion.cpp `sd-cli` is needed for the data cache and for checking results (the server's cache and generate jobs use it via `--sd-cli`)
 - The server runs one job at a time (GPU memory). Batches are several jobs (the web UI's image count adds one job per seed). No user accounts (a single token)
 - Only one GPU has been verified: Radeon 660M (RADV)

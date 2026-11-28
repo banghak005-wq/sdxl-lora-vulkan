@@ -241,7 +241,8 @@ def main():
     global gen
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--size", type=int, default=8, help="잠재값 한 변 (짝수)")
+    ap.add_argument("--size", type=int, default=8, help="잠재값 한 변 (짝수). --height가 있으면 너비")
+    ap.add_argument("--height", type=int, default=0, help="v0.5: 잠재값 높이 (0이면 --size, 직사각형 검사용)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--conv-lora", action="store_true", help="합성곱 LoRA(LoCon)도 넣기")
     a = ap.parse_args()
@@ -251,12 +252,13 @@ def main():
 
     build()
     s = a.size
+    sh = a.height or s
     inputs = {
-        "in.x": rnd(1, 4, s, s),
+        "in.x": rnd(1, 4, sh, s),
         "in.timestep": torch.tensor([500.0], dtype=torch.float64),
         "in.context": rnd(1, 5, CTX),
         "in.y": rnd(1, ADM),
-        "in.target": rnd(1, 4, s, s),
+        "in.target": rnd(1, 4, sh, s),
     }
     out = forward(inputs["in.x"], inputs["in.timestep"], inputs["in.context"], inputs["in.y"])
     loss = F.mse_loss(out, inputs["in.target"])
@@ -264,6 +266,7 @@ def main():
 
     wr = gguf.GGUFWriter(a.out, "tinyunet")
     wr.add_uint32("tiny.size", s)
+    wr.add_uint32("tiny.height", sh)
     wr.add_uint32("tiny.n_lora", len(LORA))
     wr.add_float32("tiny.conv_lora_scale", CONV_SCALE)
 

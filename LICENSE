@@ -33,6 +33,28 @@ or linked into this project keeps its own license and copyright:
       MIT, Copyright (c) 2017 yhirose
   - Vulkan-Hpp / Vulkan-Headers (compiled into the binaries only)
       Apache-2.0 OR MIT / Apache-2.0, Copyright 2015-2025 The Khronos Group Inc.
+  - stable-diffusion.cpp, SDXL-only copy of commit 79dc7ca (v0.6;
+    third_party/stable-diffusion.cpp, patches/sdcpp-sdxl-only.patch; the sd-cli binary)
+      MIT, Copyright (c) 2023 leejet
+    and, inside it (all compiled into sd-cli):
+    - OpenAI CLIP BPE merges data: MIT, Copyright (c) 2021 OpenAI
+    - stb_image / stb_image_write / stb_image_resize: MIT or public domain,
+      Copyright (c) 2017 Sean Barrett
+    - miniz 10.2.0: MIT, Copyright 2013-2014 RAD Game Tools and Valve Software,
+      Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+    - kuba--/zip: MIT
+    - darts-clone: BSD-2-Clause, Copyright (c) 2008-2011 Susumu Yata
+    - Oniguruma 6.9.10: BSD-2-Clause, Copyright (c) 2002-2021 K.Kosako
+    - utf8proc 2.10.0: MIT, Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen,
+      Tony Kelman, Jonas Fonseca and other contributors; Unicode data license
+    - code ported from PyTorch (BSD-3-Clause style, Copyright (c) 2016- Facebook, Inc
+      and others), llama.cpp (MIT, The ggml authors), google/sentencepiece
+      (Apache-2.0), NumCpp (MIT, David Pilger), k-diffusion (MIT, Katherine Crowson),
+      ideogram-oss/ideogram4 (Apache-2.0), Comfyui_Minimax_h3_latent_Upscaler
+      (MIT, LBH-123-AI)
+    The bundled sd-cli does NOT include stable-diffusion.cpp's cuda (Philox) RNG,
+    which upstream marks as ported from AGPL-3.0 code, nor other models' tokenizer
+    data. See THIRD_PARTY_LICENSES.md.
 
 Images and reference tensors under docs/ and verification/ are outputs of
 SDXL base 1.0 (CreativeML Open RAIL++-M); no model weights, training images or

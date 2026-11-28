@@ -1,4 +1,4 @@
-// sdxl_lora_server (v0.5): GPU 작업 큐 웹서버
+// sdxl_lora_server (v0.6): GPU 작업 큐 웹서버
 //
 // 작업(캐시 만들기 / LoRA 학습 / 이미지 생성)을 여러 개 넣어 두면 한 번에 하나씩 차례로 실행한다.
 // GPU 메모리 때문에 동시 실행은 하지 않는다. 각 작업은 별도 프로세스 그룹으로 실행되므로 끝나거나 중지되면
@@ -7,7 +7,7 @@
 // 실행에 필요한 것: 이 실행 파일, sdxl_lora(학습), sd.cpp sd-cli(캐시·생성). 파이썬 등 다른 런타임은 필요 없다.
 // (tools/guard.sh는 선택: AMD GPU 메모리 감시. bash, awk, free 사용)
 //
-// 사용: sdxl_lora_server --root <작업 폴더> [--cli <sdxl_lora>] [--sd-cli <sd-cli>] [--tools <tools 폴더>]
+// 사용: sdxl_lora_server --root <작업 폴더> [--cli <sdxl_lora>] [--sd-cli <sd-cli, v0.6: 없으면 옆의 sd-cli 자동>] [--tools <tools 폴더>]
 //                        [--model <ckpt>] [--vae <vae>] [--sd-args "<생성 공통 인자>"]
 //                        [--guard auto|on|off] [--guard-limit-mib 11264] [--token <접속 토큰>|auto] [--threads N]
 //                        [--ui builtin|off|<폴더>] [--cors <origin>]
@@ -258,7 +258,7 @@ static std::string write_cache_script(const std::string & src, const std::string
       << "    text = load_text_encoder(" << q(root_path(g_cfg.model)) << ", family = \"sdxl\", backend = \"cpu\")\n"
       << "    vae = load_vae(" << q(root_path(g_cfg.vae)) << ", family = \"sdxl\", conv_scale = 0.03125, flash_attn_mode = \"off\""
       << (vae_cpu ? ", backend = \"cpu\"" : "") << ")\n"
-      << "    rng = make_rng(\"cuda\", seed = 0)\n";
+      << "    rng = make_rng(\"cpu\", seed = 0)  # v0.6: 번들 sd-cli엔 cuda(Philox) RNG 없음. posterior mode라 결과는 같음\n";
     for (size_t i = 0; i < items.size(); i++) {
         const std::string out = (fs::path(dst) / items[i].name).string();
         o << "    px" << i << " = prep(" << q(items[i].path) << ", " << W << ", " << H << ")\n"
@@ -330,7 +330,7 @@ static std::vector<std::string> build_args(const Job & j, std::vector<std::pair<
         }
         const std::string out = (job_dir(j.id) / "image.png").string();
         a = {g_cfg.sd_cli, "-m", root_path(g_cfg.model), "--vae", root_path(g_cfg.vae), "-p", prompt, "-W", fmt("%.0f", w), "-H",
-             fmt("%.0f", h), "--steps", fmt("%.0f", st), "--cfg-scale", fmt("%g", cfg), "--seed", fmt("%.0f", num(p, "seed", 42)),
+             fmt("%.0f", h), "--steps", fmt("%.0f", st), "--cfg-scale", fmt("%g", cfg), "--seed", fmt("%.0f", num(p, "seed", 42)), "--rng", "cpu",  // v0.6: cpu RNG 고정 (번들 sd-cli 기본값, 원본 sd-cli를 써도 같은 그림)
              "-o", out};
         if (!str(p, "negative").empty()) a.insert(a.end(), {"-n", str(p, "negative")});
         if (!lora_dir.empty()) a.insert(a.end(), {"--lora-model-dir", lora_dir});
@@ -846,6 +846,13 @@ int main(int argc, char ** argv) {
                 break;
             }
     }
+    if (g_cfg.sd_cli.empty()) {  // v0.6: 번들 sd-cli 자동 탐지 (릴리스 묶음: 실행 파일 옆 / 저장소: tools/build_sd_cli.sh 결과)
+        for (auto c : {exe_dir / "sd-cli", exe_dir / ".." / "build-sdcli" / "bin" / "sd-cli"})
+            if (fs::is_regular_file(c) && access(c.c_str(), X_OK) == 0) {
+                g_cfg.sd_cli = c.string();
+                break;
+            }
+    }
     if (!g_cfg.sd_cli.empty()) {
         if (!fs::exists(g_cfg.sd_cli)) {
             fprintf(stderr, "sd-cli를 찾을 수 없음: %s\n", g_cfg.sd_cli.c_str());
@@ -904,7 +911,7 @@ int main(int argc, char ** argv) {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) { res.set_content(PAGE, "text/html; charset=utf-8"); });
     } else if (g_cfg.ui == "off") {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) {
-            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.5"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
+            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.6"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
                              {"api", {"GET /api/config", "GET /api/jobs", "POST /api/jobs", "GET /api/jobs/<id>", "GET /api/jobs/<id>/log",
                                       "POST /api/jobs/<id>/cancel|kill|move|remove", "POST /api/jobs/remove-many",
                                       "POST /api/queue/cancel-all|pause|resume", "GET /api/list", "GET /files/<path>"}}});
@@ -1089,7 +1096,7 @@ int main(int argc, char ** argv) {
         res.set_content(id ? read_tail(job_dir(id) / "log.txt", 8u << 20) : "", "text/plain; charset=utf-8");
     });
 
-    printf("sdxl_lora_server v0.5: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
+    printf("sdxl_lora_server v0.6: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
     printf("  웹 화면 %s%s\n", g_cfg.ui == "builtin" ? "내장" : g_cfg.ui == "off" ? "끔 (API만)" : g_cfg.ui.c_str(),
            g_cfg.cors.empty() ? "" : ("  CORS 허용: " + g_cfg.cors).c_str());
     printf("  학습기 %s\n  sd-cli %s\n  tools %s\n  guard %s (합계 한도 %d MiB)  인증 %s\n", g_cfg.cli.c_str(),

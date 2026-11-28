@@ -25,9 +25,13 @@ ap.add_argument('--prefix', default='')
 ap.add_argument('--model', default='models/sd_xl_base_1.0.safetensors')
 ap.add_argument('--vae', default='models/sdxl_vae.safetensors')
 ap.add_argument('--vae-backend', default='auto', help='auto(기본: 512x512 픽셀을 넘으면 cpu, 아니면 Vulkan) | cpu | vulkan')
-ap.add_argument('--sd-cli', default='sd-cli', help='sd.cpp의 sd-cli 실행 파일 (DGL 모드 지원 버전)')
+ap.add_argument('--sd-cli', default='', help='sd.cpp의 sd-cli. 비우면 v0.6 번들(build-sdcli/bin/sd-cli, bin/sd-cli), 없으면 PATH의 sd-cli')
 ap.add_argument('--dry-run', action='store_true')
 a = ap.parse_args()
+if not a.sd_cli:  # v0.6: 번들 sd-cli 자동 탐지 (저장소 루트 = 이 스크립트의 상위 폴더)
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    a.sd_cli = next((c for c in (os.path.join(_root, 'build-sdcli', 'bin', 'sd-cli'), os.path.join(_root, 'bin', 'sd-cli'))
+                     if os.path.isfile(c) and os.access(c, os.X_OK)), 'sd-cli')
 
 W = a.width or a.size
 H = a.height or a.size
@@ -72,7 +76,7 @@ lines = [
     f'    text = load_text_encoder({q(a.model)}, family = "sdxl", backend = "cpu")',
     f'    vae = load_vae({q(a.vae)}, family = "sdxl", conv_scale = 0.03125, flash_attn_mode = "off"'
     + (', backend = "cpu"' if vae_cpu else '') + ')',
-    '    rng = make_rng("cuda", seed = 0)',
+    '    rng = make_rng("cpu", seed = 0)  # v0.6: 번들 sd-cli엔 cuda(Philox) RNG 없음. posterior mode라 결과는 같음',
 ]
 for i, (path, cap, name) in enumerate(items):
     out = os.path.join(a.dst, name)

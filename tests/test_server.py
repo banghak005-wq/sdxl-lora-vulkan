@@ -1,6 +1,6 @@
-# v0.5 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
+# v0.6 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
 # 사용: python3 tests/test_server.py build/sdxl_lora_server
-# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 61항목을 확인한다. 끝나면 임시 폴더를 지운다.
+# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 62항목을 확인한다. 끝나면 임시 폴더를 지운다.
 import json, os, shutil, signal, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 SERVER = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'build/sdxl_lora_server')
@@ -309,6 +309,31 @@ bad_cors = subprocess.run([SERVER, '--root', ROOT, '--cli', os.path.join(T, 'bin
 check('--cors 잘못된 값 거부', bad_cors.returncode == 2)
 bad_ui = subprocess.run([SERVER, '--root', ROOT, '--cli', os.path.join(T, 'bin/fake_lora'), '--ui', os.path.join(T, 'nope'), '--port', '8091'], capture_output=True, timeout=10)
 check('--ui 없는 폴더 거부', bad_ui.returncode == 2)
+
+# v0.6: 릴리스 묶음 구조(서버 옆에 sdxl_lora, sd-cli)면 --cli/--sd-cli 없이 자동으로 찾음
+rel = os.path.join(T, 'rel')
+os.makedirs(rel)
+shutil.copy(SERVER, os.path.join(rel, 'sdxl_lora_server'))
+shutil.copy(os.path.join(T, 'bin/fake_lora'), os.path.join(rel, 'sdxl_lora'))
+shutil.copy(os.path.join(T, 'bin/fake_sdcli'), os.path.join(rel, 'sd-cli'))
+srv = subprocess.Popen([os.path.join(rel, 'sdxl_lora_server'), '--root', ROOT, '--guard', 'off', '--port', '8091'],
+                       stdout=open(os.path.join(T, 'server.out'), 'a'), stderr=subprocess.STDOUT)
+for _ in range(150):
+    try:
+        urllib.request.urlopen(URL + '/', timeout=1)
+        break
+    except Exception:
+        time.sleep(0.1)
+c, cfg2 = call('/api/config')
+aid = call('/api/jobs', {'type': 'cache', 'src': 'dataset/dogs', 'dst': 'cache/autodetect', 'caption': 'x'})[1].get('id')
+try:
+    wait(lambda: jobs()[aid]['state'] in ('done', 'failed'), 30, '자동 탐지 캐시')
+    alog = open(os.path.join(ROOT, 'jobs', str(aid), 'log.txt'), encoding='utf-8').readline()
+except Exception as e:
+    alog = repr(e)
+check('v0.6 번들 sd-cli 자동 탐지 (옵션 없이 서버 옆의 sd-cli로 캐시 작업 실행)',
+      c == 200 and cfg2.get('sd_cli') is True and jobs()[aid]['state'] == 'done' and "/rel/sd-cli'" in alog, alog[:160])
+srv.terminate(); srv.wait()
 
 bad = [n for n, ok in results if not ok]
 shutil.rmtree(T, ignore_errors=True)

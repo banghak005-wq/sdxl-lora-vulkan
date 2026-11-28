@@ -22,7 +22,7 @@ fn main() {
     cond = encode_prompt(text, prompt, width = width, height = height)
     pos = predictor(model, {crossattn = cond.crossattn, vector = cond.vector}, prediction = "eps")
 
-    rng = make_rng("cuda", seed = seed)
+    rng = make_rng("cpu", seed = seed)  # v0.6: 동봉 sd-cli엔 cuda(Philox) RNG 없음 (v0.5 이전 기준값은 cuda로 만듦)
     x = tensor::randn_like(tensor::zeros([lw, lh, 4, 1]), rng = rng)
     sigma = t_to_sigma(pos, t)
     sc = denoiser_scalings(pos, sigma)

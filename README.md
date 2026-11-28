@@ -1,6 +1,6 @@
 **English** | [한국어](README.ko.md)
 
-# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.5)
+# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.6)
 
 **Train SDXL LoRAs on an AMD GPU without ROCm.** This project implements SDXL UNet training (forward, backward and AdamW) on top of [ggml](https://github.com/ggml-org/ggml) and runs it with **plain Vulkan**, so it works on GPUs that ROCm does not support, including integrated graphics. It was developed and tested on an **AMD Radeon 660M iGPU** (6 CUs, shared system memory).
 
@@ -11,7 +11,9 @@
 
 > The code and documentation in this repository were written by a Claude agent (Anthropic); the human author set the goals, made the decisions and judged the results. The full design log, including the mistakes, is in [for_ai.md](for_ai.md) (Korean).
 
-**New in v0.5: non-square (aspect-ratio) training.** Train at one rectangular size such as 512×1024 or 768×512 instead of a center-cropped square: `tools/make_cache.py --width W --height H`, or the width/height fields of the server's cache form. The trainer already handled width and height separately; v0.5 crops the photos to the target aspect ratio and passes the real width and height to SDXL's size conditioning. Verified on non-square inputs against stable-diffusion.cpp and PyTorch (see "v0.5 results"). Square caches are bit-identical to v0.4.
+**New in v0.6: `sd-cli` is bundled.** The release archive and the repository now include an SDXL-only build of stable-diffusion.cpp's `sd-cli` (the verified commit `79dc7ca`), so **photos → cache → training → generated images works with this one archive**: nothing else to build or install besides the Vulkan driver. The server, `make_cache.py` and `eval_prompt.sh` find it automatically (`--sd-cli` is now optional). It was checked against the unmodified upstream build: training caches are bit-identical and generated images pixel-identical (with `--rng cpu`). To keep the bundle permissively licensed (MIT/BSD/Apache-2.0), it leaves out other models' tokenizer data and the `cuda` (Philox) random number generator, which upstream marks as ported from AGPL-3.0 code. **Consequence: the default RNG is `cpu`, so the same seed gives a different image than with v0.5 or upstream sd-cli's default** (quality and seed reproducibility are unchanged). Details: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+v0.5 feature: **non-square (aspect-ratio) training.** Train at one rectangular size such as 512×1024 or 768×512 instead of a center-cropped square: `tools/make_cache.py --width W --height H`, or the width/height fields of the server's cache form. The trainer already handled width and height separately; v0.5 crops the photos to the target aspect ratio and passes the real width and height to SDXL's size conditioning. Verified on non-square inputs against stable-diffusion.cpp and PyTorch (see "v0.5 results"). Square caches are bit-identical to v0.4.
 
 v0.4 feature: **job-queue web server.** Queue up cache building, training and image generation and they run one after another. Leave it running, come back, and view and download the results in the browser. Kill a running job instantly, the queue survives restarts, temporary access tokens (`--token auto`), select and delete finished jobs. The server is a single C++ binary, so no Python is needed (see "3. Job-queue web server").
 
@@ -23,6 +25,13 @@ v0.2 feature: **convolution LoRA (LoCon)**. `--conv-rank N` also puts LoRA on th
 Without the option it behaves exactly like v0.1 (verified: bit-identical training loss with the same seed).
 Also in v0.2: fixed a measurement error that made `tools/guard.sh` (memory guard) kill healthy jobs inside LXC (see section 5 of Usage).
 
+## v0.6 results: the bundled sd-cli gives the same results
+The bundled `sd-cli` was rebuilt from this repository (`tools/build_sd_cli.sh`) and compared with the unmodified upstream build of the same commit that all earlier verification used:
+- Training caches (square 384, 768×512): **bit-identical** (30 `.npy` files), preview images pixel-identical
+- SDXL images with and without a LoRA: **pixel-identical** with `--rng cpu` (the bundled default), also across repeated runs
+- UNet output vs stable-diffusion.cpp with references made by the bundled sd-cli: 2.3e-4 (square) and 2.4e-4 (256×512), as before
+- `--rng cuda` is refused with an explanatory message. 62/62 server tests (new: the server finds the `sd-cli` next to it). Details: [`verification/`](verification/README.md)
+
 ## v0.5 results: non-square training (1:2 portrait)
 Same 5 dog photos and settings (500 steps, fp16, seed 42): one LoRA trained at **512×1024** (photos center-cropped to 1:2) and, for comparison, one trained at a square **704×704** (almost the same pixel count). Images generated at **704×1408**, a 1:2 portrait size not used in training (about 1 megapixel), with the same prompts and seeds.
 
@@ -33,7 +42,7 @@ Same 5 dog photos and settings (500 steps, fp16, seed 42): one LoRA trained at *
 - Both LoRAs learned the dog: all 18 LoRA images show the trained corgi, none of the 9 images without LoRA do. At the extreme 1:2 ratio the dog is not duplicated or stretched
 - **On this data, training at 1:2 is not visibly better than training square.** The source photos are almost square, so a 1:2 crop throws away the sides, and SDXL itself handles the aspect ratio at generation time. What v0.5 shows is that non-square training is *correct* and learns as well as square training; whether it helps needs data with tall or wide originals. Both LoRAs overfit somewhat (weaker backgrounds; the "red armchair" turns into a red backdrop, pulled toward the orange backdrop of the training photos)
 - Accuracy on non-square input (256×512): UNet output vs stable-diffusion.cpp, relative error 2.3e-4 (same as square; feeding the input transposed gives 213× the error, so the check catches swapped axes). Reduced UNet vs PyTorch: 8/8 PASS (portrait/landscape × LoRA/LoCon × CPU/Vulkan). Checkpointing gradients = full-graph gradients within 4.7e-7
-- Speed/memory at 512×1024: 21 s/step, GTT 5.5 GiB, peak total 7.7 GiB (`--mem-plan 64x128 --ckpt` predicts 2.09× the compute buffer of 512²). More images: [seed 7](docs/images/rect_v05_704x1408_s7.png), [at 512×1024](docs/images/rect_v05_512x1024_s42.png). Details: [`verification/`](verification/README.md)
+- Speed/memory at 512×1024: 21 s/step, GTT 5.5 GiB, peak total 7.7 GiB (`--mem-plan 64x128 --ckpt` predicts 2.09× the compute buffer of 512²). More images: [seed 7](docs/images/rect_v05_704x1408_s7.png), [at 512×1024](docs/images/rect_v05_512x1024_s42.png). Details: [`verification/`](verification/v0.5/README.md)
 - Found along the way: encoding a 512×1024 image with the Vulkan VAE reset the GPU (`ErrorDeviceLost`, in sd.cpp). The cache builder now uses the CPU VAE automatically above 512×512 pixels
 
 ## v0.4 results: end to end through the job server
@@ -172,7 +181,7 @@ Verification artifacts (logs, all generated images, reference data) are in [`ver
 - Linux with a Vulkan 1.3 GPU driver (verified on AMD RADV). About 9 GiB or more of GPU-usable memory (for an iGPU, check the GTT size)
 - CMake 3.19+, a C++17 compiler, `glslc` (for ggml's Vulkan shaders)
 - SDXL base checkpoint (`sd_xl_base_1.0.safetensors`) and VAE (`sdxl-vae-fp16-fix` recommended)
-- `sd-cli` from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (a version with DGL mode), used to build the training cache and to check results
+- `sd-cli` (used to build the training cache and to generate images): **bundled since v0.6** (Releases, or build it with `tools/build_sd_cli.sh`). An upstream [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) `sd-cli` with DGL mode also works via `--sd-cli`
 - Python 3 (the cache script uses only the standard library). The verification tests need PyTorch, NumPy and `gguf`
 
 ## Build
@@ -180,12 +189,13 @@ Verification artifacts (logs, all generated images, reference data) are in [`ver
 patches/get_ggml.sh ggml                 # fetch ggml (eeda9ec4) and apply this project's patch
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_DIR=ggml
 cmake --build build -j4                  # build/sdxl_lora, build/sdxl_lora_server, build/tinyunet
+tools/build_sd_cli.sh                    # v0.6: bundled sd-cli → build-sdcli/bin/sd-cli (fetches unmodified ggml eeda9ec4 into ggml-sdcpp/)
 ```
-Prebuilt x86-64 Linux binaries (`sdxl_lora`, `sdxl_lora_server`) are in [Releases](../../releases) (ggml statically linked, built on glibc 2.41). Put them in `bin/` to match the example paths below. The release archive (since v0.4) also contains `tools/guard.sh`, the memory guard the server uses (found automatically in `tools/` next to the binary). Runtime requirements: `libvulkan1`, `libgomp1`, `libstdc++6` and your GPU's Vulkan driver. On distributions with an older glibc, build from source.
+Prebuilt x86-64 Linux binaries (`sdxl_lora`, `sdxl_lora_server`, and since v0.6 `sd-cli`) are in [Releases](../../releases) (ggml statically linked, built on glibc 2.41). Put them in `bin/` to match the example paths below. The release archive (since v0.4) also contains `tools/guard.sh`, the memory guard the server uses (found automatically in `tools/` next to the binary). Runtime requirements: `libvulkan1`, `libgomp1`, `libstdc++6` and your GPU's Vulkan driver. On distributions with an older glibc, build from source.
 Build dependencies (Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. More on building, usage and troubleshooting: [for_ai.md](for_ai.md) 1.11–1.20.
 
 ## Run with Docker (v0.3)
-Put the binaries from Releases (or your own `build/sdxl_lora` and `build/sdxl_lora_server`) in `bin/`. Since ggml is statically linked, **a Debian 13 container with only the Vulkan driver installed can run them directly from a mounted folder.** No ROCm/CUDA image or runtime is needed; for an iGPU you only pass `/dev/dri`.
+Put the binaries from Releases (or your own `build/sdxl_lora`, `build/sdxl_lora_server` and `build-sdcli/bin/sd-cli`) in `bin/`. Since ggml is statically linked, **a Debian 13 container with only the Vulkan driver installed can run them directly from a mounted folder.** No ROCm/CUDA image or runtime is needed; for an iGPU you only pass `/dev/dri`.
 ```sh
 # 1) Environment image: Debian 13 + Vulkan driver only (once; no Dockerfile needed, read from stdin)
 docker build -t sdxl-vulkan-env - <<'EOF'
@@ -212,8 +222,7 @@ docker run --rm $GPU $VOL -w /work sdxl-vulkan-env \
     /app/bin/sdxl_lora --train cache/dog1024 --ckpt --native all --steps 200 --out out/dog_lora.safetensors
 ```
 - `$WORK/models/sd_xl_base_1.0.safetensors` must exist (the trainer's default model path is relative to the working folder). The server runs the trainer inside `--root` (= `/work`)
-- The data cache (Usage, section 1) needs stable-diffusion.cpp's `sd-cli`, which is not in this environment. Build the cache on the host and put it in `$WORK/cache/`
-- **The v0.4 server's cache and generate jobs** need sd-cli: mount the host's sd-cli and point to it (e.g. `-v /path/to/sd-cli:/opt/sd-cli:ro` plus the server argument `--sd-cli /opt/sd-cli`). Without it only training jobs work. Add `--token auto` if you expose it
+- **v0.6**: with `sd-cli` in `bin/` next to the server, the server's cache and generate jobs work inside this container too (found automatically). Add `--token auto` if you expose it
 - `-p 127.0.0.1:8090:8090`: the server has no authentication, so it is exposed to the host only. `--host 0.0.0.0` inside the container is just for Docker's port mapping
 - `HOME=/work`: Mesa stores compiled GPU shaders in `$WORK/.cache/`, so later runs start faster
 - On distributions without a `render` group, use the group id of `/dev/dri/renderD128` for `--group-add` (check with `ls -ln /dev/dri`)
@@ -240,9 +249,9 @@ Only the UNet is in the training graph. The VAE and text encoders are run once i
 # image folder: image files + optional .txt captions with the same name.
 # Center-cropped (as large as possible) to the target aspect ratio and resized to --size (square) or --width x --height
 python3 tools/make_cache.py dataset/dog cache/dog1024 --size 1024 --caption "a photo of sks dog" \
-    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors
+    --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors   # --sd-cli: optional since v0.6 (bundled one is found)
 # v0.5: one rectangular size (multiples of 64; all samples of a run must have the same size)
-python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog" --sd-cli /path/to/sd-cli
+python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog"
 # --vae-backend auto (default): CPU VAE above 512x512 pixels (large Vulkan VAE encodes can crash/reset the GPU), else Vulkan. cpu|vulkan to force
 ```
 Output: `<name>.latent.npy`, `<name>.crossattn.npy`, `<name>.vector.npy`, a preview `<name>.check.png`, and `captions.txt`
@@ -287,12 +296,12 @@ A web server that runs cache building, training and image generation **one at a 
 - On AMD GPUs a memory guard (`tools/guard.sh`) is attached to every job automatically (`--guard auto|on|off`, limit `--guard-limit-mib`)
 
 ```sh
-build/sdxl_lora_server --root /path/to/work --sd-cli /path/to/sd-cli --token auto
+build/sdxl_lora_server --root /path/to/work --token auto      # v0.6: finds the bundled sd-cli (next to it, or ../build-sdcli/bin/sd-cli)
 #   접속 토큰 (이번 실행에만 유효): 9ryjewpxe64h6nbe7xapg8ftfxc24c8i      <- access token, valid for this run only
 #   바로 열기: http://127.0.0.1:8090/?token=9ryjewpxe64h6nbe7xapg8ftfxc24c8i
 ```
 - Put `models/sd_xl_base_1.0.safetensors`, `models/sdxl_vae.safetensors` (or use `--model`, `--vae`) and your photo folders inside the working folder (`--root`). All paths in requests are restricted to `--root`
-- The trainer is `sdxl_lora` next to the server binary (or `--cli`). Without `--sd-cli` only training jobs are available
+- The trainer is `sdxl_lora` next to the server binary (or `--cli`). `sd-cli` is `--sd-cli`, or (v0.6) the bundled `sd-cli` next to the server binary or in `../build-sdcli/bin/`; without any sd-cli only training jobs are available. Generate jobs pass `--rng cpu` so the bundled and an upstream sd-cli give the same image
 - Common generation arguments: `--sd-args` (default `--vae-tiling --flash-attn auto,vae=off --lora-apply-mode at_runtime`: works around a RADV crash in the VAE flash-attention shader and saves LoRA memory). CPU threads for cache jobs: `--threads`
 - The server's console messages are in Korean
 
@@ -341,12 +350,12 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 
 ### 4. Check the result (generate with sd.cpp)
 ```sh
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # without LoRA
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # with LoRA
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: WIDTHxHEIGHT
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # without LoRA
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # with LoRA
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: WIDTHxHEIGHT
 python3 tools/gallery.py out/eval     # index.html with the same prompts side by side
 ```
-To use it directly with sd-cli: `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (about 2 GiB less memory than the default merge mode).
+(`SD_CLI` is optional since v0.6; `eval_prompt.sh` uses `--rng cpu`.) To use it directly with sd-cli: `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (about 2 GiB less memory than the default merge mode).
 
 ### 5. Verification / diagnostic tools
 | Command | What it does |
@@ -356,15 +365,15 @@ To use it directly with sd-cli: `--lora-model-dir out -p "...<lora:dog:1>" --lor
 | `sdxl_lora --train <dir> --grad-check` | checks checkpointing gradients = full-graph gradients (compared at step 2) |
 | `sdxl_lora --mem-plan <latent side \| WxH> [--ckpt] [--native all]` | computes training-graph memory without a GPU (64 = 512px, 128 = 1024px; **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | finds the first node that produces a non-finite value at step N (non-checkpointing mode). **v0.3**: also checks backward nodes |
-| `python3 tests/test_server.py build/sdxl_lora_server` | job-server tests, **61 checks** (v0.4: 56, v0.5 adds non-square cache and automatic VAE backend) with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
+| `python3 tests/test_server.py build/sdxl_lora_server` | job-server tests, **62 checks** (v0.4: 56, v0.5 adds non-square cache and automatic VAE backend, v0.6 bundled sd-cli auto-detection) with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
 | `tools/guard.sh <log> <cmd>` | memory guard for iGPUs: kills the command when GTT + system used exceeds `GUARD_LIMIT_MIB`. **v0.2**: inside an LXC container, "used" is read from cgroup `memory.stat` (anon+kernel+shmem) instead of `free -m` (unchanged when run directly on a host). In LXC (lxcfs), `free` jumped by several GiB while a model was being uploaded to the GPU and killed healthy jobs (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## Known limitations (v0.5)
+## Known limitations (v0.6)
 - Batch size 1, one resolution per training run (square or, since v0.5, one rectangle; no aspect-ratio buckets that mix several ratios), UNet LoRA only (no text-encoder LoRA). The proj_in/out and ff Linear layers inside the transformers are not targeted (kohya's default includes them)
 - Only two groups of per-module rank/alpha (attention, 1x1 and Linear / 3x3 convolution). No per-block rank like kohya's `block_dims`
 - fp16 matmul training (v0.3) was verified with a 1024px attention LoRA for 200 steps and a 256px LoCon for 40 steps. Weights and activations are stored as before (f16 weights, f32 activations), so memory is the same as f32 training: it is faster, not smaller
 - Step time rises by about 1.4× roughly 90 seconds into the v0.5 runs (512×1024 and 704², reproducible; not explained by the GPU clocks and temperature visible from inside the container; cause unknown). Earlier: about +15% in long 1024px runs
-- stable-diffusion.cpp `sd-cli` is needed for the data cache and for checking results (the server's cache and generate jobs use it via `--sd-cli`)
+- The bundled `sd-cli` is SDXL-only (other models' tokenizer data removed) and has no `cuda` (Philox) RNG: images use `--rng cpu`, so seeds do not reproduce images made with the `cuda` RNG (v0.5 and earlier, upstream sd-cli's default, AUTOMATIC1111 on NVIDIA). Use upstream stable-diffusion.cpp via `--sd-cli` if you need that
 - The server runs one job at a time (GPU memory). Batches are several jobs (the web UI's image count adds one job per seed). No user accounts (a single token)
 - Only one GPU has been verified: Radeon 660M (RADV)
 

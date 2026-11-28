@@ -1,0 +1,193 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 550cc3d..518283a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -293,21 +293,10 @@ file(GLOB SD_LIB_SOURCES CONFIGURE_DEPENDS
+     "src/tokenizers/vocab/*.cpp"
+ )
+ 
+-find_program(GIT_EXE NAMES git git.exe NO_CMAKE_FIND_ROOT_PATH)
+-if(GIT_EXE)
+-    execute_process(COMMAND ${GIT_EXE} describe --tags --abbrev=7 --dirty=+
+-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+-        OUTPUT_VARIABLE SDCPP_BUILD_VERSION
+-        OUTPUT_STRIP_TRAILING_WHITESPACE
+-        ERROR_QUIET
+-    )
+-    execute_process(COMMAND ${GIT_EXE} rev-parse --short HEAD
+-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+-        OUTPUT_VARIABLE SDCPP_BUILD_COMMIT
+-        OUTPUT_STRIP_TRAILING_WHITESPACE
+-        ERROR_QUIET
+-    )
+-endif()
++# sdxl-lora-vulkan: this is a vendored copy (no .git of its own; git would report the enclosing repository),
++# so the upstream version is fixed here. "+sdxl-only" marks the SDXL-only modifications.
++set(SDCPP_BUILD_VERSION master-1127-79dc7ca+sdxl-only)
++set(SDCPP_BUILD_COMMIT 79dc7ca)
+ 
+ if(NOT SDCPP_BUILD_VERSION)
+     set(SDCPP_BUILD_VERSION unknown)
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index dc8150a..029f9d7 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -1,4 +1,4 @@
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+ 
+ add_subdirectory(cli)
+-add_subdirectory(server)
++# sdxl-lora-vulkan: the SDXL-only bundle builds sd-cli only (the server example is not included)
+diff --git a/examples/common/common.cpp b/examples/common/common.cpp
+index 9beaaa5..3ae3172 100644
+--- a/examples/common/common.cpp
++++ b/examples/common/common.cpp
+@@ -750,7 +750,7 @@ ArgOptions SDContextParams::get_options() {
+          on_type_arg},
+         {"",
+          "--rng",
+-         "RNG, one of [std_default, cuda, cpu], default: cuda(sd-webui), cpu(comfyui)",
++         "RNG, one of [std_default, cpu], default: cpu(comfyui) (sdxl-lora-vulkan SDXL-only build: cuda/Philox not included)",
+          on_rng_arg},
+         {"",
+          "--sampler-rng",
+diff --git a/src/config.cpp b/src/config.cpp
+index a7f3add..0f67cf5 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -49,7 +49,7 @@ namespace sd {
+         n_threads                 = sd_get_num_physical_cores();
+         conditioning_cache_size   = 4;
+         wtype                     = SD_TYPE_COUNT;
+-        rng_type                  = CUDA_RNG;
++        rng_type                  = CPU_RNG;  // sdxl-lora-vulkan: cuda (Philox) RNG removed, default is cpu
+         sampler_rng_type          = RNG_TYPE_COUNT;
+         prediction                = PREDICTION_COUNT;
+         lora_apply_mode           = LORA_APPLY_AUTO;
+diff --git a/src/dgl/bindings/registration.cpp b/src/dgl/bindings/registration.cpp
+index 6a066ef..7ae684b 100644
+--- a/src/dgl/bindings/registration.cpp
++++ b/src/dgl/bindings/registration.cpp
+@@ -130,7 +130,7 @@ namespace sd::dgl {
+ 
+     static void register_rng_operations(Registry& registry) {
+         registry["make_rng"] = make_operation(
+-            {choice("algorithm", {"cuda", "cpu", "std", "std_default"}, "cuda"), integer("seed", 0, INT64_MAX, 0)}, {Kind::Rng},
++            {choice("algorithm", {"cuda", "cpu", "std", "std_default"}, "cpu"), integer("seed", 0, INT64_MAX, 0)}, {Kind::Rng},
+             execute_make_rng);
+     }
+ 
+diff --git a/src/dgl/bindings/rng.cpp b/src/dgl/bindings/rng.cpp
+index a2758ad..01658db 100644
+--- a/src/dgl/bindings/rng.cpp
++++ b/src/dgl/bindings/rng.cpp
+@@ -5,7 +5,7 @@
+ #include "core/option_types.h"
+ #include "core/rng.hpp"
+ #include "core/rng_mt19937.hpp"
+-#include "core/rng_philox.hpp"
++#include <stdexcept>
+ 
+ namespace sd::dgl {
+ 
+@@ -14,7 +14,7 @@ namespace sd::dgl {
+             return std::make_shared<STDDefaultRNG>();
+         if (type == CPU_RNG)
+             return std::make_shared<MT19937RNG>();
+-        return std::make_shared<PhiloxRNG>();
++        throw std::runtime_error("cuda RNG (Philox) is not included in this SDXL-only sd-cli build (sdxl-lora-vulkan: the upstream implementation is a port of AGPL-3.0 code). Use --rng cpu (the default here).");
+     }
+ 
+     Value execute_make_rng(Values& args, RunState&) {
+diff --git a/src/runtime/denoiser.hpp b/src/runtime/denoiser.hpp
+index 2429744..cfd2565 100644
+--- a/src/runtime/denoiser.hpp
++++ b/src/runtime/denoiser.hpp
+@@ -16,7 +16,6 @@
+ 
+ #include "core/rng.hpp"
+ #include "core/rng_mt19937.hpp"
+-#include "core/rng_philox.hpp"
+ #include "core/tensor.hpp"
+ #include "core/util.h"
+ #include "model.h"
+@@ -3088,7 +3087,7 @@ static std::unique_ptr<NoiseSampler> make_noise_sampler(const sd::Tensor<float>&
+             } else if (brownian_tree_rng == "std_default") {
+                 node_rng = std::make_shared<STDDefaultRNG>();
+             } else if (brownian_tree_rng == "cuda") {
+-                node_rng = std::make_shared<PhiloxRNG>();
++                throw std::runtime_error("cuda RNG (Philox) is not included in this SDXL-only sd-cli build (sdxl-lora-vulkan: the upstream implementation is a port of AGPL-3.0 code). Use --rng cpu (the default here).");
+             } else {
+                 node_rng = std::make_shared<MT19937RNG>();
+             }
+diff --git a/src/tokenizers/vocab/vocab.cpp b/src/tokenizers/vocab/vocab.cpp
+index 49d4493..86efc7e 100644
+--- a/src/tokenizers/vocab/vocab.cpp
++++ b/src/tokenizers/vocab/vocab.cpp
+@@ -1,49 +1,26 @@
+ #include "vocab.h"
+ #include "clip_merges.hpp"
+-#include "gemma_merges.hpp"
+-#include "gemma_vocab.hpp"
+-#include "mistral_merges.hpp"
+-#include "mistral_vocab.hpp"
+-#include "qwen_merges.hpp"
+-#include "t5.hpp"
+-#include "umt5.hpp"
+ 
+-std::string load_clip_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(clip_merges_utf8_c_str), sizeof(clip_merges_utf8_c_str));
+-    return merges_utf8_str;
+-}
++#include <stdexcept>
+ 
+-std::string load_qwen2_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(qwen2_merges_utf8_c_str), sizeof(qwen2_merges_utf8_c_str));
+-    return merges_utf8_str;
++// sdxl-lora-vulkan: SDXL-only bundle. Only the CLIP BPE merges (used by SDXL's CLIP-L/CLIP-G text encoders) are
++// embedded. The Qwen2, Mistral, T5, UMT5 and Gemma tokenizer data of upstream stable-diffusion.cpp are not included
++// (other model licenses, ~137 MB); models that need them fail with the error below.
++static std::string sd_vocab_not_included(const char* name) {
++    throw std::runtime_error(std::string(name) +
++                             " tokenizer data is not included in this SDXL-only sd-cli build "
++                             "(sdxl-lora-vulkan). Use upstream stable-diffusion.cpp for other models.");
+ }
+ 
+-std::string load_mistral_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(mistral_merges_utf8_c_str), sizeof(mistral_merges_utf8_c_str));
+-    return merges_utf8_str;
+-}
+-
+-std::string load_mistral_vocab_json() {
+-    std::string json_str(reinterpret_cast<const char*>(mistral_vocab_json_utf8_c_str), sizeof(mistral_vocab_json_utf8_c_str));
+-    return json_str;
+-}
+-
+-std::string load_t5_tokenizer_json() {
+-    std::string json_str(reinterpret_cast<const char*>(t5_tokenizer_json_str), sizeof(t5_tokenizer_json_str));
+-    return json_str;
+-}
+-
+-std::string load_umt5_tokenizer_json() {
+-    std::string json_str(reinterpret_cast<const char*>(umt5_tokenizer_json_str), sizeof(umt5_tokenizer_json_str));
+-    return json_str;
+-}
+-
+-std::string load_gemma_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(gemma_merges_utf8_c_str), sizeof(gemma_merges_utf8_c_str));
++std::string load_clip_merges() {
++    std::string merges_utf8_str(reinterpret_cast<const char*>(clip_merges_utf8_c_str), sizeof(clip_merges_utf8_c_str));
+     return merges_utf8_str;
+ }
+ 
+-std::string load_gemma_vocab_json() {
+-    std::string json_str(reinterpret_cast<const char*>(gemma_vocab_json_utf8_c_str), sizeof(gemma_vocab_json_utf8_c_str));
+-    return json_str;
+-}
++std::string load_qwen2_merges() { return sd_vocab_not_included("Qwen2"); }
++std::string load_mistral_merges() { return sd_vocab_not_included("Mistral"); }
++std::string load_mistral_vocab_json() { return sd_vocab_not_included("Mistral"); }
++std::string load_t5_tokenizer_json() { return sd_vocab_not_included("T5"); }
++std::string load_umt5_tokenizer_json() { return sd_vocab_not_included("UMT5"); }
++std::string load_gemma_merges() { return sd_vocab_not_included("Gemma"); }
++std::string load_gemma_vocab_json() { return sd_vocab_not_included("Gemma"); }

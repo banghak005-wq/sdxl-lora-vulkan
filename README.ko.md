@@ -1,6 +1,6 @@
 [English](README.md) | **한국어**
 
-# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.5
+# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.6
 
 **SDXL LoRA training with plain Vulkan (no ROCm, no CUDA), tested on an AMD Radeon 660M iGPU (6 CU, shared memory).**
 
@@ -9,7 +9,9 @@ SDXL LoRA를 학습한다. 결과 LoRA는 kohya 형식 safetensors라 stable-dif
 
 > 이 저장소의 코드와 문서는 Claude 에이전트(Anthropic)가 작성했고, 사람은 목표 설정·방향 결정·결과 판단을 맡았다. 설계 과정과 시행착오는 [for_ai.md](for_ai.md)에 그대로 남아 있다.
 
-**v0.5 새 기능: 직사각형(비율) 학습** — 가운데를 정사각형으로 자르는 대신 512×1024, 768×512 같은 직사각형 한 가지 크기로 학습한다: `tools/make_cache.py --width W --height H` 또는 서버 캐시 화면의 너비·높이 칸. 학습기는 원래 너비·높이를 따로 다뤘고, v0.5는 사진을 목표 비율로 잘라 SDXL 크기 조건에 실제 너비·높이를 넣는다. 직사각형 입력에서 stable-diffusion.cpp·PyTorch와 맞는지 검증했다 (아래 "v0.5 결과"). 정사각형 캐시는 v0.4와 비트 단위로 같다.
+**v0.6 새 기능: `sd-cli` 동봉** — 릴리스 묶음과 저장소에 stable-diffusion.cpp `sd-cli`의 SDXL 전용 빌드(검증한 커밋 `79dc7ca`)를 넣었다. 그래서 **사진 → 캐시 → 학습 → 그림 생성이 이 묶음 하나로 된다**: Vulkan 드라이버 말고는 따로 빌드하거나 설치할 것이 없다. 서버, `make_cache.py`, `eval_prompt.sh`가 자동으로 찾는다 (`--sd-cli`는 이제 선택). 수정 없는 원본 빌드와 대조해서 학습 캐시는 비트 일치, 생성 그림은 픽셀 일치(`--rng cpu`)를 확인했다. 묶음 전체를 허용적 라이선스(MIT/BSD/Apache-2.0)로 유지하려고, 다른 모델의 토크나이저 데이터와 `cuda`(Philox) 난수 생성기는 뺐다. Philox는 원본이 AGPL-3.0 코드에서 이식했다고 적어 둔 코드다. **그 결과 기본 난수가 `cpu`라서, 같은 seed라도 v0.5나 원본 sd-cli 기본값과는 다른 그림이 나온다** (품질과 "같은 seed → 같은 그림"은 그대로). 자세히: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+v0.5 기능: **직사각형(비율) 학습** — 가운데를 정사각형으로 자르는 대신 512×1024, 768×512 같은 직사각형 한 가지 크기로 학습한다: `tools/make_cache.py --width W --height H` 또는 서버 캐시 화면의 너비·높이 칸. 학습기는 원래 너비·높이를 따로 다뤘고, v0.5는 사진을 목표 비율로 잘라 SDXL 크기 조건에 실제 너비·높이를 넣는다. 직사각형 입력에서 stable-diffusion.cpp·PyTorch와 맞는지 검증했다 (아래 "v0.5 결과"). 정사각형 캐시는 v0.4와 비트 단위로 같다.
 
 v0.4 기능: **작업 큐 웹서버** — 캐시 만들기·학습·이미지 생성을 큐에 여러 개 넣어 두면 하나씩 차례로 실행한다. 넣어 두고 다른 일을 하다 돌아와 웹에서 결과를 보고 내려받으면 된다. 실행 중 작업 즉시 강제 종료, 재시작에도 남는 큐, 임시 접속 토큰(`--token auto`), 끝난 작업 골라 삭제. 서버는 C++ 실행 파일 하나라 파이썬이 필요 없다 (아래 "3. 작업 큐 웹서버").
 
@@ -21,6 +23,13 @@ v0.2 기능: **합성곱 LoRA (LoCon)** — `--conv-rank N`으로 ResBlock·다�
 옵션을 안 주면 v0.1과 똑같이 동작한다 (같은 seed에서 학습 손실이 비트 단위로 같음을 확인).
 그 밖의 변경: `tools/guard.sh`(메모리 감시)가 LXC 안에서 멀쩡한 작업을 종료시키던 측정 오류 수정 (아래 5절).
 
+## v0.6 결과: 동봉 sd-cli가 같은 결과를 냄
+동봉 `sd-cli`를 이 저장소에서 새로 빌드(`tools/build_sd_cli.sh`)해서, 지금까지 모든 검증에 쓴 같은 커밋의 수정 없는 원본 빌드와 비교했다:
+- 학습 캐시 (정사각형 384, 768×512): **비트 일치** (`.npy` 30개), 미리보기 그림 픽셀 일치
+- LoRA 있음·없음 SDXL 생성: `--rng cpu`(동봉판 기본값)에서 **픽셀 일치**, 반복 실행도 일치
+- 동봉 sd-cli로 만든 기준값으로 UNet 출력 vs stable-diffusion.cpp: 2.3e-4 (정사각형), 2.4e-4 (256×512), 전과 같음
+- `--rng cuda`는 이유를 알려 주는 오류로 거부. 서버 시험 62/62 (추가: 서버 옆의 `sd-cli`를 찾음). 상세: [`verification/`](verification/README.md)
+
 ## v0.5 결과: 직사각형 학습 (1:2 세로)
 같은 강아지 사진 5장, 같은 설정(500스텝, fp16, seed 42)으로 **512×1024**(사진 가운데를 1:2로 자름) LoRA와, 비교용으로 픽셀 수가 거의 같은 정사각형 **704×704** LoRA를 학습했다. 생성은 학습에 없던 1:2 세로 **704×1408**(약 100만 픽셀)에서 같은 프롬프트·seed로.
 
@@ -31,7 +40,7 @@ v0.2 기능: **합성곱 LoRA (LoCon)** — `--conv-rank N`으로 ResBlock·다�
 - 두 LoRA 모두 학습이 됐다: LoRA를 건 18장 모두 학습한 코기가 나오고, LoRA 없는 9장에는 한 장도 없다. 극단적인 1:2 비율에서도 개가 복제되거나 늘어나지 않는다
 - **이 데이터에서는 1:2로 학습한 것이 정사각형 학습보다 눈에 띄게 낫지 않다.** 원본 사진이 거의 정사각형이라 1:2로 자르면 양옆을 버리게 되고, 비율은 생성할 때 SDXL이 알아서 처리한다. v0.5가 보여 주는 것은 직사각형 학습이 *정확하고* 정사각형만큼 학습된다는 것까지다. 도움이 되는지는 세로·가로로 긴 원본이 있는 데이터로 봐야 한다. 두 LoRA 모두 과적합 기미가 있다 (배경이 약해지고, "빨간 안락의자"가 학습 사진의 주황 배경 쪽으로 끌려 빨간 벽처럼 나옴)
 - 직사각형 입력 정확도 (256×512): UNet 출력 vs stable-diffusion.cpp 상대 오차 2.3e-4 (정사각형과 같음. 입력을 전치해 넣으면 오차 213배 → 축이 바뀌면 이 검사가 잡음). 축소판 UNet vs PyTorch 8/8 PASS (세로·가로 × LoRA·LoCon × CPU·Vulkan). 체크포인팅 기울기 = 전체 그래프 기울기 (4.7e-7)
-- 512×1024 속도·메모리: 스텝당 21초, GTT 5.5GiB, 합계 최대 7.7GiB (`--mem-plan 64x128 --ckpt` 예측: 계산 버퍼가 512²의 2.09배). 그림 더 보기: [seed 7](docs/images/rect_v05_704x1408_s7.png), [512×1024로 생성](docs/images/rect_v05_512x1024_s42.png). 상세: [`verification/`](verification/README.md)
+- 512×1024 속도·메모리: 스텝당 21초, GTT 5.5GiB, 합계 최대 7.7GiB (`--mem-plan 64x128 --ckpt` 예측: 계산 버퍼가 512²의 2.09배). 그림 더 보기: [seed 7](docs/images/rect_v05_704x1408_s7.png), [512×1024로 생성](docs/images/rect_v05_512x1024_s42.png). 상세: [`verification/`](verification/v0.5/README.md)
 - 하다가 찾은 것: 512×1024 그림을 Vulkan VAE로 인코드하자 GPU가 리셋됐다 (`ErrorDeviceLost`, sd.cpp 쪽). 캐시 만들기는 이제 512×512 픽셀을 넘으면 자동으로 CPU VAE를 쓴다
 
 ## v0.4 결과: 작업 큐 서버로 처음부터 끝까지
@@ -170,7 +179,7 @@ v0.2까지는 fp16 행렬곱(`GGML_VK_DISABLE_F16` 없이)으로 학습하면 Na
 - Linux, Vulkan 1.3 GPU 드라이버 (AMD RADV에서 검증). GPU가 쓸 수 있는 메모리 약 9GiB 이상 (iGPU면 GTT 크기 확인)
 - CMake 3.19+, C++17 컴파일러, `glslc` (ggml Vulkan 셰이더 빌드)
 - SDXL base 체크포인트 (`sd_xl_base_1.0.safetensors`), VAE (`sdxl-vae-fp16-fix` 권장)
-- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)의 `sd-cli` (DGL 모드 지원 버전): 학습 데이터 캐시와 결과 확인에 사용
+- `sd-cli` (학습 데이터 캐시와 그림 생성에 사용): **v0.6부터 동봉** (Releases, 또는 `tools/build_sd_cli.sh`로 빌드). DGL 모드가 있는 원본 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) `sd-cli`도 `--sd-cli`로 쓸 수 있음
 - Python 3 (캐시 스크립트는 표준 라이브러리만 씀). 검증 테스트는 PyTorch, NumPy, `gguf`
 
 ## 빌드
@@ -178,12 +187,13 @@ v0.2까지는 fp16 행렬곱(`GGML_VK_DISABLE_F16` 없이)으로 학습하면 Na
 patches/get_ggml.sh ggml                 # ggml(eeda9ec4) 받기 + 이 프로젝트 수정분 적용
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_DIR=ggml
 cmake --build build -j4                  # build/sdxl_lora, build/sdxl_lora_server, build/tinyunet
+tools/build_sd_cli.sh                    # v0.6: 동봉 sd-cli → build-sdcli/bin/sd-cli (수정 없는 ggml eeda9ec4를 ggml-sdcpp/에 받음)
 ```
-빌드된 x86-64 Linux 실행 파일(`sdxl_lora`, `sdxl_lora_server`)은 [Releases](../../releases)에 있다 (ggml 정적 링크, glibc 2.41에서 빌드). 받은 파일은 `bin/`에 두면 아래 예시 경로와 맞는다. 릴리스 묶음(v0.4부터)에는 서버가 쓰는 메모리 감시 스크립트 `tools/guard.sh`도 들어 있다 (실행 파일 옆 `tools/`를 자동으로 찾음). 실행에 필요한 시스템 라이브러리: `libvulkan1`, `libgomp1`, `libstdc++6` + GPU의 Vulkan 드라이버. glibc가 더 오래된 배포판이면 소스에서 빌드.
+빌드된 x86-64 Linux 실행 파일(`sdxl_lora`, `sdxl_lora_server`, v0.6부터 `sd-cli`)은 [Releases](../../releases)에 있다 (ggml 정적 링크, glibc 2.41에서 빌드). 받은 파일은 `bin/`에 두면 아래 예시 경로와 맞는다. 릴리스 묶음(v0.4부터)에는 서버가 쓰는 메모리 감시 스크립트 `tools/guard.sh`도 들어 있다 (실행 파일 옆 `tools/`를 자동으로 찾음). 실행에 필요한 시스템 라이브러리: `libvulkan1`, `libgomp1`, `libstdc++6` + GPU의 Vulkan 드라이버. glibc가 더 오래된 배포판이면 소스에서 빌드.
 빌드 의존(Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. 빌드·사용·문제 해결의 상세는 [for_ai.md](for_ai.md) 1.11~1.20.
 
 ## Docker로 실행 (v0.3)
-Releases의 실행 파일(또는 직접 빌드한 `build/sdxl_lora`, `build/sdxl_lora_server`)을 `bin/`에 두고 쓴다. ggml까지 정적 링크라, **Debian 13 컨테이너에 Vulkan 드라이버만 깔고 이 폴더를 마운트하면 그대로 돈다.** ROCm/CUDA용 특수 이미지나 런타임은 필요 없고, iGPU는 `/dev/dri`만 넘기면 된다.
+Releases의 실행 파일(또는 직접 빌드한 `build/sdxl_lora`, `build/sdxl_lora_server`, `build-sdcli/bin/sd-cli`)을 `bin/`에 두고 쓴다. ggml까지 정적 링크라, **Debian 13 컨테이너에 Vulkan 드라이버만 깔고 이 폴더를 마운트하면 그대로 돈다.** ROCm/CUDA용 특수 이미지나 런타임은 필요 없고, iGPU는 `/dev/dri`만 넘기면 된다.
 ```sh
 # 1) 환경 이미지: Debian 13 + Vulkan 드라이버만 (한 번만. Dockerfile 파일 없이 표준입력으로)
 docker build -t sdxl-vulkan-env - <<'EOF'
@@ -210,8 +220,7 @@ docker run --rm $GPU $VOL -w /work sdxl-vulkan-env \
     /app/bin/sdxl_lora --train cache/dog1024 --ckpt --native all --steps 200 --out out/dog_lora.safetensors
 ```
 - `$WORK/models/sd_xl_base_1.0.safetensors`가 있어야 한다 (학습기의 기본 모델 경로가 작업 폴더 기준). 서버는 학습기를 `--root`(= `/work`) 안에서 실행한다
-- 학습 데이터 캐시(아래 사용법 1절)는 stable-diffusion.cpp의 `sd-cli`가 필요해서 이 환경엔 없다 → 호스트에서 만들어 `$WORK/cache/`에 두기
-- **v0.4 서버의 캐시·생성 작업**은 sd-cli가 필요하다: 호스트의 sd-cli를 같이 마운트하고 알려 준다 (예: `-v /path/to/sd-cli:/opt/sd-cli:ro` + 서버 인자 `--sd-cli /opt/sd-cli`). 없으면 학습 작업만 된다. 외부에 열 거면 서버 인자에 `--token auto`
+- **v0.6**: `bin/`에 서버와 같이 `sd-cli`를 두면 이 컨테이너 안에서도 서버의 캐시·생성 작업이 된다 (자동으로 찾음). 외부에 열 거면 서버 인자에 `--token auto`
 - `-p 127.0.0.1:8090:8090`: 서버는 인증이 없으므로 호스트 자신에게만 연다. 컨테이너 안의 `--host 0.0.0.0`은 Docker 포트 연결용
 - `HOME=/work`: Mesa가 GPU 셰이더 컴파일 결과를 `$WORK/.cache/`에 저장 → 다음 실행부터 첫 스텝이 빠름
 - `render` 그룹이 없는 배포판이면 `--group-add`에 `/dev/dri/renderD128`의 그룹 번호를 쓴다 (`ls -ln /dev/dri`로 확인)
@@ -238,9 +247,9 @@ docker run --rm $GPU $VOL -w /work sdxl-vulkan-env \
 # 이미지 폴더: 그림 파일 + (선택) 같은 이름의 .txt 캡션.
 # 가운데를 목표 비율로 가장 크게 잘라 --size(정사각형) 또는 --width x --height로 줄인다
 python3 tools/make_cache.py dataset/dog cache/dog1024 --size 1024 --caption "a photo of sks dog" \
-    --sd-cli /path/to/sd-cli --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors
+    --model models/sd_xl_base_1.0.safetensors --vae models/sdxl_vae.safetensors   # --sd-cli: v0.6부터 선택 (동봉 sd-cli를 찾음)
 # v0.5: 직사각형 한 가지 크기 (64의 배수. 한 번의 학습에선 모든 샘플이 같은 크기여야 함)
-python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog" --sd-cli /path/to/sd-cli
+python3 tools/make_cache.py dataset/dog cache/dog512x1024 --width 512 --height 1024 --caption "a photo of sks dog"
 # --vae-backend auto(기본): 512x512 픽셀을 넘으면 CPU VAE (큰 Vulkan VAE 인코드는 GPU를 멈추게/리셋시킬 수 있음), 아니면 Vulkan. cpu|vulkan으로 강제
 ```
 결과: `<이름>.latent.npy`, `<이름>.crossattn.npy`, `<이름>.vector.npy`, 확인용 `<이름>.check.png`, `captions.txt`
@@ -285,12 +294,12 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog1024 --ckpt --native all 
 - AMD GPU면 작업마다 메모리 감시(`tools/guard.sh`)를 자동으로 붙인다 (`--guard auto|on|off`, 한도 `--guard-limit-mib`)
 
 ```sh
-build/sdxl_lora_server --root /path/to/work --sd-cli /path/to/sd-cli --token auto
+build/sdxl_lora_server --root /path/to/work --token auto      # v0.6: 동봉 sd-cli를 찾음 (옆, 또는 ../build-sdcli/bin/sd-cli)
 #   접속 토큰 (이번 실행에만 유효): 9ryjewpxe64h6nbe7xapg8ftfxc24c8i
 #   바로 열기: http://127.0.0.1:8090/?token=9ryjewpxe64h6nbe7xapg8ftfxc24c8i
 ```
 - 작업 폴더(`--root`) 안에 `models/sd_xl_base_1.0.safetensors`, `models/sdxl_vae.safetensors`(다른 곳이면 `--model`, `--vae`), 학습 사진 폴더를 둔다. 요청의 경로는 모두 `--root` 안으로 제한된다
-- 학습기는 같은 폴더의 `sdxl_lora`를 쓴다 (`--cli`로 지정 가능). `--sd-cli`가 없으면 학습 작업만 가능
+- 학습기는 같은 폴더의 `sdxl_lora`를 쓴다 (`--cli`로 지정 가능). `sd-cli`는 `--sd-cli`, 또는 (v0.6) 서버 실행 파일 옆이나 `../build-sdcli/bin/`의 동봉 `sd-cli`. sd-cli가 하나도 없으면 학습 작업만 가능. 생성 작업은 `--rng cpu`를 붙여서 동봉·원본 sd-cli 어느 쪽이든 같은 그림이 나온다
 - 생성 공통 인자는 `--sd-args` (기본 `--vae-tiling --flash-attn auto,vae=off --lora-apply-mode at_runtime`: RADV에서 VAE flash attention 셰이더가 깨지는 문제 회피 + LoRA 메모리 절약). 캐시 작업의 CPU 스레드는 `--threads`
 
 **웹 화면 바꾸기 / 끄기** (프론트를 직접 만들 때)
@@ -338,12 +347,12 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 
 ### 4. 결과 확인 (sd.cpp로 생성)
 ```sh
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # LoRA 없음
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # LoRA 있음
-SD_CLI=/path/to/sd-cli LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: 너비x높이
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 0   # LoRA 없음
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1   # LoRA 있음
+LORA_DIR=out tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog 1 704x1408   # v0.5: 너비x높이
 python3 tools/gallery.py out/eval     # 같은 프롬프트를 나란히 놓은 index.html
 ```
-sd-cli에 직접 걸 때는 `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (미리 합치는 기본 방식보다 메모리 약 2GiB 적음).
+(v0.6부터 `SD_CLI`는 선택, `eval_prompt.sh`는 `--rng cpu`를 씀.) sd-cli에 직접 걸 때는 `--lora-model-dir out -p "...<lora:dog:1>" --lora-apply-mode at_runtime` (미리 합치는 기본 방식보다 메모리 약 2GiB 적음).
 
 ### 5. 검증 / 진단 도구
 | 명령 | 하는 일 |
@@ -353,15 +362,15 @@ sd-cli에 직접 걸 때는 `--lora-model-dir out -p "...<lora:dog:1>" --lora-ap
 | `sdxl_lora --train <폴더> --grad-check` | 체크포인팅 기울기 = 전체 그래프 기울기 확인 (2번째 스텝에서 비교) |
 | `sdxl_lora --mem-plan <잠재값 한 변 \| WxH> [--ckpt] [--native all]` | GPU 없이 학습 그래프 메모리 계산 (64 = 512px, 128 = 1024px, **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | N번째 스텝에서 처음 비유한 값이 나오는 노드 찾기 (체크포인팅 없는 모드). **v0.3**: 역전파 노드까지 검사 |
-| `python3 tests/test_server.py build/sdxl_lora_server` | 작업 큐 서버 시험 **61항목** (v0.4 56항목 + v0.5 직사각형 캐시·VAE 자동 선택) (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
+| `python3 tests/test_server.py build/sdxl_lora_server` | 작업 큐 서버 시험 **62항목** (v0.4 56항목 + v0.5 직사각형 캐시·VAE 자동 선택 + v0.6 동봉 sd-cli 자동 탐지) (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
 | `tools/guard.sh <로그> <명령>` | iGPU용 메모리 감시: GTT + 시스템 used 합이 `GUARD_LIMIT_MIB`를 넘으면 명령 종료. **v0.2**: LXC 컨테이너 안에서는 used를 `free -m` 대신 cgroup `memory.stat`(anon+kernel+shmem)에서 읽음 (호스트 직접 실행은 그대로 `free`) — LXC(lxcfs)의 `free`는 GPU로 모델을 올리는 순간 수 GiB 거짓으로 튀어 멀쩡한 작업을 종료시켰음 (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## 알려진 제한 (v0.5)
+## 알려진 제한 (v0.6)
 - 배치 1, 학습 한 번에 해상도 하나 (정사각형 또는 v0.5부터 직사각형 하나. 여러 비율을 섞는 비율 버킷 없음), UNet LoRA만 (텍스트 인코더 LoRA 없음). 트랜스포머 안의 proj_in/out·ff Linear는 대상 아님 (kohya 기본값은 포함)
 - 모듈별 rank/alpha는 두 묶음(어텐션·1x1·Linear / 3x3 합성곱)만. kohya `block_dims` 같은 블록별 rank 없음
 - fp16 행렬곱 학습(v0.3)은 1024px 어텐션 LoRA 200스텝, 256px LoCon 40스텝으로 검증. 가중치·활성값 저장은 그대로(가중치 f16, 활성값 f32)라 메모리는 f32 학습과 같다 — 빨라질 뿐 메모리는 안 줄어듦
 - v0.5 학습(512×1024, 704²)에서 시작 약 90초 뒤 스텝 시간이 약 1.4배로 늘어나는 현상 (재현됨, 컨테이너에서 보이는 GPU 클럭·온도로는 설명 안 됨, 원인 미확정). 이전: 1024px 장시간 학습에서 약 15% 증가
-- 학습 데이터 캐시와 결과 확인에 stable-diffusion.cpp `sd-cli`가 필요 (서버의 캐시·생성 작업도 `--sd-cli`로 이것을 씀)
+- 동봉 `sd-cli`는 SDXL 전용(다른 모델 토크나이저 데이터 제거)이고 `cuda`(Philox) 난수가 없다: 그림은 `--rng cpu`로 만들므로, `cuda` 난수로 만든 그림(v0.5 이전, 원본 sd-cli 기본값, NVIDIA의 AUTOMATIC1111)을 seed로 재현할 수 없다. 필요하면 원본 stable-diffusion.cpp를 `--sd-cli`로 지정
 - 서버는 한 번에 작업 하나 (GPU 메모리). 배치 생성은 작업 여러 개로(웹의 "장 수"가 seed를 1씩 늘려 여러 작업을 넣음). 사용자 계정 구분 없음(토큰 하나)
 - 검증한 GPU는 Radeon 660M (RADV) 하나
 

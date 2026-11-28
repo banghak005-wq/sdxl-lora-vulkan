@@ -1,7 +1,9 @@
 > ⚠️ **이 문서는 AI(코딩 에이전트/LLM)가 읽고 이 저장소를 설명·수정하도록 쓴 것이다. 사람이 읽으라고 쓴 문서가 아니다.** 압축된 서술, 내부 용어, 파일·함수 이름 위주라 사람에게는 읽기 불편할 수 있다. 사람은 README.md(영어) / README.ko.md(한국어)를 볼 것.
 
-# for_ai.md — SDXL LoRA 학습 on Vulkan v0.5
+# for_ai.md — SDXL LoRA 학습 on Vulkan v0.6
 
+> v0.6 = v0.5 + **sd-cli 동봉**: `third_party/stable-diffusion.cpp/`(sd.cpp `79dc7ca`의 SDXL 전용 사본, 604/1167 파일, 8파일 수정 = `patches/sdcpp-sdxl-only.patch`, 뺀 목록 `REMOVED_FILES.txt`, 설명 `SDXL_ONLY.md`) + `tools/build_sd_cli.sh`(수정 없는 ggml eeda9ec4를 `ggml-sdcpp/`에 받아 `build-sdcli/bin/sd-cli`) + Release에 sd-cli. **Philox(`cuda` RNG) 제거**(원본이 AGPL-3.0 코드 이식이라 표기) → 기본 `cpu` RNG, 캐시 DGL `make_rng("cpu")`, 서버·eval 생성 `--rng cpu` 고정. 서버·make_cache.py·eval_prompt.sh가 동봉 sd-cli 자동 탐지. 학습기·ggml 패치는 v0.5와 같음. 바뀐 곳: 1.3, 1.11, 1.15, 1.16, 1.17, 1.18, 2.16
+>
 > v0.5 = v0.4 + **직사각형(비율) 학습**: 캐시 `--width/--height`(make_cache.py·서버 `write_cache_script` 두 곳, 웹 폼·"한 번에" 탭), 목표 비율로 가운데 자르기 + SDXL 크기 조건에 실제 W·H, `--mem-plan WxH`, `eval_prompt.sh` 크기 `WxH`, `ref_unet.dgl` `lw/lh`, `ref_tiny_unet.py --height`, VAE 자동 CPU(512² 픽셀 초과). 학습기 학습 경로·ggml은 v0.4와 같음(원래 H·W를 따로 다룸). 정사각형 캐시는 v0.4와 비트 일치. 바뀐 곳: 1.1, 1.8, 1.10, 1.13, 1.14, 1.15, 1.16, 1.18, 2.15
 >
 > v0.4 = v0.3 + **작업 큐 웹서버**(캐시·학습·생성을 한 큐로 차례 실행, 프로세스 그룹 단위 중지·강제 종료, 재시작에 남는 큐, `--token auto` 임시 토큰, 끝난 작업 선택 삭제, 캐시 DGL 작성을 C++로 옮겨 서버에 파이썬 불필요). 학습기·ggml은 v0.3과 같음. 바뀐 곳: 1.3, 1.15, 2.14
@@ -10,7 +12,7 @@
 >
 > v0.2 = v0.1 + **합성곱 LoRA(LoCon, `--conv-rank`)** + guard 측정 수정(cgroup 장부, 1.16/2.12). 옵션을 안 쓰면 v0.1과 비트 단위로 같은 학습. 바뀐 곳: 1.1, 1.4, 1.5, 1.8, 1.10, 1.13, 1.14, 1.15, 1.18, 1.19, 2.12
 
-> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로, v0.4 시절 `verification/logs/v04_*`는 `verification/v0.4/logs/`로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
+> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로, v0.4 시절 `verification/logs/v04_*`는 `verification/v0.4/logs/`로, v0.5 시절 `logs/v05_*`·`sdxl_ref_r256x512/`·`check_vector.py`는 `verification/v0.5/`로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
 
 구성: **1부 최종 설계도**(현재 코드가 무엇을 어떻게 하는가, 1.11~1.20은 빌드·옵션·형식·API·문제 해결·확장까지 운영 레퍼런스) → **2부 시행착오**(그 설계에 이르기까지 겪은 문제와 판단 근거). 이 문서만으로 빌드·사용·검증·문제 해결·수정이 가능하도록 썼다.
 수치는 AMD Radeon 660M(RDNA2, 6 CU, UMA, 전용 1GiB + GTT 최대 11GiB), Mesa 25.0.7 RADV, Vulkan 1.4 기준.
@@ -46,7 +48,8 @@
 | `src/server/server.cpp`, `src/server/page.h` | **v0.4** 작업 큐 웹서버 (캐시·학습·생성을 한 큐로 차례 실행, 프로세스 그룹 단위 중지/강제 종료, queue.json 영속, 임시 토큰, 결과 보관·선택 삭제). 캐시 DGL 스크립트를 서버가 직접 작성(파이썬 불필요). 상세 1.15 |
 | `tests/tinyunet.cpp` + `tests/ref_tiny_unet.py` | 축소판 UNet을 PyTorch(float64)와 비교. `--native`, `--backend`, `--compare`(연산별 Vulkan vs CPU 자체 오차, 매 노드 입력 동기화) |
 | `patches/ggml-backward-fixes.patch` | ggml(eeda9ec4, leejet/ggml sd.cpp 브랜치)에 대한 수정 (1.6절) |
-| `tools/` | `make_cache.py`, `eval_prompt.sh`, `gallery.py`, `guard.sh`(GTT+시스템 used 합 감시, v0.2부터 used는 cgroup 장부), `ref_unet.dgl`(sd.cpp 기준값), `st_header.py`, `npy_info.py`, `guard_runs.py` |
+| `third_party/stable-diffusion.cpp/` | **v0.6** 동봉 sd-cli 소스 (SDXL 전용 사본, `SDXL_ONLY.md`). 학습기는 안 씀. `third_party/json.hpp`·`httplib.h`는 서버용 (sd.cpp `79dc7ca`의 thirdparty와 같은 파일) |
+| `tools/` | `build_sd_cli.sh`(v0.6), `make_cache.py`, `eval_prompt.sh`, `gallery.py`, `guard.sh`(GTT+시스템 used 합 감시, v0.2부터 used는 cgroup 장부), `ref_unet.dgl`(sd.cpp 기준값), `st_header.py`, `npy_info.py`, `guard_runs.py` |
 
 ## 1.4 UNet 그래프 세부
 - 가중치: safetensors의 `model.diffusion_model.*`만 로드. 2D/4D는 f16 그대로, 1D(bias, norm)는 f32로 변환. UMA에서는 ggml Vulkan이 host-visible 버퍼에 memcpy하므로 사본 없음. 로드 후 `posix_fadvise(DONTNEED)`로 파일 페이지 캐시 해제
@@ -139,6 +142,7 @@
 | **v0.5** `--grad-check` 256x512 | LoRA 4.745e-7, LoCon(conv 4) 4.326e-7 |
 | **v0.5** tinyunet vs PyTorch 직사각형 (8x16, 16x8 × LoRA/LoCon × CPU/Vulkan) | 8/8 PASS, 기울기 1.4e-6~3.2e-6 |
 | **v0.5** 실제 학습 512x1024 vs 정사각형 704 (500스텝 fp16) | 넘침 0, 0인 모듈 0/560 둘 다. 704x1408 생성(학습에 없던 1:2): LoRA 18장 모두 학습 개체, 복제·늘어짐 없음. 직사각형 vs 정사각형 차이 거의 없음 (원본이 거의 정사각형) (`verification/logs/v05_rect_training.txt`) |
+| **v0.6** 동봉 sd-cli vs 기준 sd-cli (같은 커밋 수정 없는 빌드) | 캐시 정사각형 384·768x512 `.npy` 30개 비트·그림 10장 픽셀 일치. 생성 LoRA 있음·없음 `--rng cpu` 픽셀 일치(반복도). `--check-ref`(동봉판 기준값) 2.315e-4 / 256x512 2.365e-4. `--rng cuda` 거부. 서버 62/62 (`verification/logs/v06_*`) |
 
 **fp16 실패 원인 (기울기 언더플로)**: 손실은 잠재값 원소(1024px에서 4×128×128 = 65,536개) 평균이라 손실 기울기의 시작값이 원소당 약 2·diff/65536 ≈ 1e-5 규모. 이 기울기가 UNet을 거슬러 내려가며 더 작아지고, fp16 행렬곱 입력으로 변환될 때 fp16 최소 정규수(6.1e-5)·최소 비정규수(6e-8) 아래로 떨어져 0이 된다. 출력 쪽 일부 모듈(74/560)만 조금 학습됨. **손실 값으로는 이 실패를 알 수 없다**(손실은 대부분 원래 모델이 결정) → 학습 여부는 LoRA 가중치 크기(`verification/lora_norms.py`)나 생성 이미지로 확인할 것
 
@@ -164,6 +168,7 @@
 - 순서: `patches/get_ggml.sh ggml` (leejet/ggml `sd.cpp` 브랜치 clone → `eeda9ec48fc84a3df0bb9dcc19ae9053075a2539` 체크아웃 → 패치 적용) → `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_DIR=ggml` → `cmake --build build -j4`
   - 패치 적용 실패 = 다른 ggml 커밋. 반드시 위 커밋 (패치는 이 커밋 기준 `git diff`)
   - CMake 옵션: `SDXL_VULKAN`(ON), `SDXL_TESTS`(ON, tinyunet). 내부에서 `BUILD_SHARED_LIBS=OFF`, `GGML_NATIVE=OFF` 강제
+- **v0.6 동봉 sd-cli**: `tools/build_sd_cli.sh [작업 수=4]` → `ggml-sdcpp/`(leejet/ggml sd.cpp 브랜치 `eeda9ec4`, **패치 없음**. 수정 파일이 있으면 중단) + `third_party/stable-diffusion.cpp` → `build-sdcli/bin/sd-cli`. 옵션 `SD_VULKAN=ON SD_WEBP=OFF SD_WEBM=OFF GGML_NATIVE=OFF`, `SD_GGML_SOURCE_DIR`로 ggml 지정. 학습기 ggml(패치판)과 한 CMake 프로젝트에 못 넣음(둘 다 `ggml` 타깃) → 별도 빌드 디렉터리. 버전 문자열은 CMake에 고정(`master-1127-79dc7ca+sdxl-only`; 사본엔 .git이 없어 git이 바깥 저장소 커밋을 읽기 때문). 생성 헤더 `sd_backend_extensions.h`가 `core/cuda/registration.h`를 무조건 include → CUDA 폴더에서 그 파일 하나만 남김. 빌드 약 15분(-j4)
 - 빌드 메모리: ggml-vulkan.cpp 등 큰 번역 단위가 작업당 1.5~2GiB → `-j4`면 약 6GiB. 메모리가 적으면 `-j1`/`-j2`
 - `bin/`의 실행 파일: x86-64 Linux, glibc 2.41에서 빌드, ggml 정적 링크. 런타임 의존은 `libvulkan.so.1 libgomp.so.1 libstdc++.so.6 libgcc_s libm libc`. glibc가 더 오래된 배포판이면 `GLIBC_2.xx not found` → 소스에서 빌드
 - ggml 자체 테스트(백엔드 비교)를 돌리려면 패치된 ggml을 단독 빌드: `cmake -S ggml -B gb -DGGML_VULKAN=ON -DGGML_BUILD_TESTS=ON && cmake --build gb -j4 --target test-backend-ops` → `gb/bin/test-backend-ops -o OUT_PROD -b Vulkan0` (`-o MUL_MAT`, `-o IM2COL`, `-o IM2COL_BACK`). 정밀도 비교 땐 `GGML_VK_DISABLE_F16=1`
@@ -174,7 +179,7 @@
 - **AMD iGPU(amdgpu)의 GTT 크기**: GPU가 쓸 수 있는 시스템 RAM 상한. 기본값이 작으면(커널/TTM 기본은 RAM의 약 절반) 1024px에서 할당 실패. 현재 값: `cat /sys/class/drm/card0/device/mem_info_gtt_total` (바이트). 늘리기: 커널 파라미터 `amdgpu.gttsize=<MiB> ttm.pages_limit=<MiB×256>` (예: 11GiB = `amdgpu.gttsize=11264 ttm.pages_limit=2883584`) 후 재부팅. 시스템이 쓸 RAM은 남길 것
 - GTT는 cgroup/컨테이너 메모리 한도에 잡히지 않는다 → 메모리 감시는 `tools/guard.sh` (GTT + 시스템 used 합). 학습 중 빌드 같은 큰 작업을 같이 돌리면 합계 초과로 guard가 학습을 종료할 수 있음
 - 전용 VRAM(BIOS UMA 크기)은 GTT와 별개로 쓰인다. UMA를 키우면 그만큼 RAM에서 빠지므로 이득 없음
-- CPU 백엔드(`--backend cpu`)도 동작하지만 SDXL 학습은 매우 느림 (검증/디버그용). `--threads N`(기본 8)
+- CPU 백엔드(`--backend cpu`)도 동작 (검증/디버그용). `--threads N`(기본 8). **실측 (v0.6, 512px ckpt rank 8)**: 6650H 6스레드 26.9 s/스텝(최적, 12스레드 28.2, 10스레드 32.3 — SMT는 손해) vs 660M fp16 7.5 / f32 12.4 → 660M이 3.6배(f32끼리 2.2배). CPU와 660M f32 손실 다섯 자리 일치 (`verification/logs/v06_cpu_vs_gpu.txt`)
 
 - **Docker (v0.3, README "Docker로 실행")**: 빌드 없이 `bin/`을 마운트. 환경 이미지 = `debian:trixie-slim` + `libvulkan1 mesa-vulkan-drivers libgomp1 procps`(guard용). `--device /dev/dri --group-add <render GID> --user $(id -u):$(id -g) -e HOME=/work`(Mesa 셰이더 캐시가 볼륨에 남게), `-v v0.3:/app:ro -v work:/work`, 서버는 `--host 0.0.0.0` + `-p 127.0.0.1:8090:8090`. 실행 파일 의존성: libvulkan.so.1, libgomp.so.1, libstdc++, glibc ≥ 2.38 (`objdump -T`로 확인). `--user`면 컨테이너 안 apt가 안 되므로 환경 이미지를 먼저 만드는 2단계. GTT는 Docker `--memory`에도 안 잡힘. guard는 lxcfs가 없으니 `free` 모드 → 호스트 전체 used를 봐서 보수적. 다른 GPU: AMD/Intel은 `/dev/dri`(같은 Mesa 패키지에 RADV·ANV), NVIDIA는 Container Toolkit `--gpus all` + `NVIDIA_DRIVER_CAPABILITIES`에 graphics 필요. 외장 GPU는 VRAM에 가중치 4.9GB + 계산 버퍼(1024px ckpt 2.6GB)가 다 들어가야 함 → 12GB 권장. coopmat(RDNA3+/NVIDIA/Arc) 경로의 fp16 수치·이 프로젝트 커널은 미검증. **Docker 위 실행은 미검증** (2026-11-27 사용자: 메모리가 빠듯해 이 기계에서 돌리지 말 것, 문서 검토만)
 
@@ -256,7 +261,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 ## 1.15 서버 레퍼런스 (`sdxl_lora_server`, v0.4 작업 큐)
 사람용 사용법·API 표는 README "3. 작업 큐 웹서버". 여기는 구현 세부.
 - 파일: `src/server/server.cpp`(큐·실행·HTTP), `src/server/page.h`(웹 화면 HTML 한 장, 외부 라이브러리 없음, ko/en). 의존: cpp-httplib, nlohmann/json (third_party, 기존과 같음). ggml 의존 없음
-- 실행 옵션: `--root`(필수) `--cli`(기본 실행 파일 옆 sdxl_lora) `--sd-cli` `--tools`(guard.sh 위치. 기본은 실행 파일 옆 `tools/`(릴리스 묶음), `../tools`(저장소의 bin/·build/), `<root>/tools` 순) `--model`/`--vae`(기본 `models/…`, 상대면 root 기준) `--sd-args`(생성 공통 인자, 공백 분리) `--guard auto|on|off`(auto = guard.sh 있고 `/sys/class/drm/card0/device/mem_info_gtt_used` 읽힐 때) `--guard-limit-mib`(11264) `--threads`(캐시 sd-cli -t, 0=CPU 수) `--token <값>|auto` `--ui builtin|off|<폴더>` `--cors <origin>` `--host` `--port`. 환경변수 `SDXL_SERVER_TOKEN`
+- 실행 옵션: `--root`(필수) `--cli`(기본 실행 파일 옆 sdxl_lora) `--sd-cli`(v0.6: 없으면 실행 파일 옆 `sd-cli` → `../build-sdcli/bin/sd-cli` 자동, 실행 권한 있는 파일만) `--tools`(guard.sh 위치. 기본은 실행 파일 옆 `tools/`(릴리스 묶음), `../tools`(저장소의 bin/·build/), `<root>/tools` 순) `--model`/`--vae`(기본 `models/…`, 상대면 root 기준) `--sd-args`(생성 공통 인자, 공백 분리) `--guard auto|on|off`(auto = guard.sh 있고 `/sys/class/drm/card0/device/mem_info_gtt_used` 읽힐 때) `--guard-limit-mib`(11264) `--threads`(캐시 sd-cli -t, 0=CPU 수) `--token <값>|auto` `--ui builtin|off|<폴더>` `--cors <origin>` `--host` `--port`. 환경변수 `SDXL_SERVER_TOKEN`
 - **작업 모델**: `Job{id,type,state,params,error,created,started,finished(초, 밀리초 정밀),exit_code,pid,stop_mode}`. `g_jobs` 벡터 순서 = 큐 순서. 상태: queued → running → done/failed/stopped, 또는 queued → cancelled, 재시작 시 running → interrupted. 저장: `<root>/jobs/queue.json`(임시 파일 + rename), 상태 바뀔 때마다
 - **실행**: worker 스레드 300ms 주기. 실행 중 없고 일시정지 아니면 첫 queued 시작. 인자는 **시작 직전에** `build_args`로 만든다(앞 작업이 만들 파일을 뒤 작업이 쓸 수 있게) → 인자 오류(경로 없음, 크기 64배수 아님 등)는 그 작업을 failed + error로. fork 후 자식: `setpgid(0,0)`(작업 = 프로세스 그룹), 로그 `jobs/<id>/log.txt`에 stdout/stderr, fd 3~1023 닫기(서버 소켓이 자식에 남아 재시작 시 포트를 쥐는 일 방지), `chdir(root)`, env(fp16:false → `GGML_VK_DISABLE_F16=1`, guard → `GUARD_LIMIT_MIB`), `execvp`. guard 켜짐이면 앞에 `bash tools/guard.sh jobs/<id>/mem.log`
 - **중지**: cancel = 그룹에 SIGTERM, 10초 지나도 안 끝나면 SIGKILL. kill = 그룹에 즉시 SIGKILL. 리더가 끝나면 그룹에 SIGKILL 한 번 더(남은 손자 정리). 실측(실제 학습, 660M): kill 후 0.5초 안에 그룹(guard bash, sdxl_lora, sleep) 전부 사라지고 GTT 4773 → 13 MiB. GPU에 이미 넘어간 작업이 있으면 몇 초 걸릴 수 있음(5.3초 관측)
@@ -297,7 +302,7 @@ mkdir -p ref && sd-cli -M dgl --script tools/ref_unet.dgl --tensor x ref/x.npy -
    --tensor crossattn ref/crossattn.npy --tensor vector ref/vector.npy --tensor params ref/params.npy
 GGML_VK_DISABLE_F16=1 build/sdxl_lora --check-ref ref --native all              # eps rel_l2 ≈ 2.3e-4
 # 3) 데이터 캐시 + 체크포인팅 기울기 검사
-python3 tools/make_cache.py dataset/dog cache/dog384 --size 384 --caption "a photo of sks dog" --sd-cli sd-cli
+python3 tools/make_cache.py dataset/dog cache/dog384 --size 384 --caption "a photo of sks dog"   # v0.6: --sd-cli 생략 시 동봉 sd-cli
 GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog384 --grad-check --native all  # rel_l2 < 1e-6
 # 4) 학습 효과 (같은 seed 손실 전후)
 GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog384 --native all --steps 8 --seed 123 --lr 0
@@ -321,11 +326,13 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/x256 --grad-check --native a
 ```
 (`ref_unet_locon.dgl`의 `lora_path`는 저장소 루트 기준 경로로 바꿔 쓸 것. 기준 데이터는 `verification/sdxl_ref_locon/`에 그대로 있음)
 
-검증에 쓴 sd.cpp: stable-diffusion.cpp `master-1127-79dc7ca` (79dc7ca9074d79419a46380cdb95a4524db9b74c), `-DSD_VULKAN=ON`. DGL 문법/함수는 버전에 따라 바뀔 수 있음
+검증에 쓴 sd.cpp: stable-diffusion.cpp `master-1127-79dc7ca` (79dc7ca9074d79419a46380cdb95a4524db9b74c), `-DSD_VULKAN=ON`. **v0.6부터 이 커밋의 SDXL 전용 사본이 저장소에 들어 있다** (`tools/build_sd_cli.sh`). 단 v0.5 이전 그림·기준값은 원본의 기본 `cuda` RNG로 만든 것이라, 동봉 sd-cli(`cpu` RNG)로는 같은 seed라도 같은 그림이 안 나옴 `tools/ref_unet.dgl`도 v0.6부터 `make_rng("cpu")`라 기준값의 입력 노이즈 x가 v0.5 이전 기준 데이터와 다르다 (비교 자체는 같은 x로 하므로 유효, 2.16). 학습 캐시는 VAE posterior `mode`라 RNG와 무관. DGL 문법/함수는 버전에 따라 바뀔 수 있음
 
 ## 1.18 문제 해결
 | 증상 | 원인 | 해결 |
 |---|---|---|
+| `cuda RNG (Philox) is not included in this SDXL-only sd-cli build` (v0.6) | 동봉 sd-cli에 `--rng cuda` / DGL `make_rng("cuda")` | `--rng cpu`(기본값) 또는 `make_rng("cpu", …)`. cuda RNG 그림 재현이 꼭 필요하면 원본 sd.cpp를 `--sd-cli`로 |
+| `… tokenizer data is not included in this SDXL-only sd-cli build` (v0.6) | 동봉 sd-cli로 SDXL 아닌 모델(T5·Qwen·Gemma 등을 쓰는 것) | 원본 stable-diffusion.cpp 사용 |
 | `백엔드 초기화 실패: vulkan` | Vulkan 장치 없음/권한 | `vulkaninfo --summary`, `/dev/dri/renderD*` 권한, 드라이버 설치 |
 | 노드 목록과 함께 `unsupported=N` 또는 `UNSUPPORTED on vulkan` | 패치 안 된 ggml로 빌드 | `patches/get_ggml.sh`로 받은 ggml로 다시 빌드 |
 | `텐서 없음: <이름>` | SDXL base 단일 파일 체크포인트가 아님 (diffusers 폴더, SD1.5, 다른 구조 등) | `model.diffusion_model.input_blocks...` 키가 있는 SDXL 체크포인트 사용 (`tools/st_header.py`로 확인) |
@@ -457,3 +464,15 @@ sd.cpp 내부(DGL/runner)에 학습을 넣는 대신 독립 학습기. 축소판
 - 밟은 것: (1) 512x1024 Vulkan VAE 인코드 → `ErrorDeviceLost`(GPU 리셋, 곧 회복). GPU는 호스트와 공유하므로 기본값을 자동 CPU(512² 픽셀 초과)로 바꿈. 경계는 정확히 재지 않음(512² 이하만 Vulkan으로 확인, 704²는 CPU로 만듦). (2) 서버 시험의 문자열 검사가 텍스트 인코더 줄의 `backend = "cpu"`에 걸림 → `load_vae` 줄만 보게. (3) 시스템 python에 numpy·PIL 없음(venv엔 numpy만) → 표준 라이브러리 PNG 디코더(`verification/png_px.py`)
 - 결과 해석: 직사각형 학습은 정확하고 정사각형만큼 학습되지만 이 데이터(거의 정사각형 원본 5장)에선 눈에 띄는 이득 없음. 1:2 생성은 정사각형 학습 LoRA로도 무너지지 않음 (비율은 SDXL의 크기 조건이 처리). 이득을 보려면 긴 원본이 많은 데이터 필요
 - 관찰 (원인 미확인): 두 학습 모두 처음 6스텝(≈90초)만 빠르고 그 뒤 fwd·bwd 모두 1.4배로 고정 (512x1024 15.6 → 21.2 s, 704² 14.7 → 20.2 s). 쉬었다 다시 돌려도 스텝 7에서 재현. 컨테이너에서 보이는 sclk 1899MHz 고정, fclk·mclk는 빠른 구간에도 800MHz, 온도 62~63°C, 전력 출렁임(계단 없음) → 보이는 값으로는 설명 안 됨. v0.2·v0.3의 "1024px 40스텝 무렵 39.6 → 51s"와 같은 계열일 가능성
+
+## 2.16 v0.6: sd-cli 동봉 (SDXL 전용, Philox 제거)
+- 요청 (사용자, 2026-11-29): "검증된 버전으로 구겨넣자, 레포랑 릴리즈 둘 다 sd-cli까지, MIT 라이선스 꼭 명시". 그 전까지 sd-cli는 사용자가 직접 빌드하는 외부 도구였고, README엔 검증 커밋도 안 적혀 있었음 (DGL 문법이 버전마다 바뀌어 최신 sd.cpp로는 캐시가 깨질 수 있었음)
+- 검증된 sd-cli = sd.cpp `79dc7ca` + **수정 없는** ggml `eeda9ec4` (sd-cli 링크 11-25 12:15가 ggml 원본 체크아웃의 미커밋 수정 15:29보다 먼저 → 수정 전 빌드). 그 바이너리는 `GGML_NATIVE=ON`이라 배포 불가 → 범용 빌드로 다시
+- 크기·라이선스 조사: sd-cli에 필요한 소스 165MB 중 140MB가 다른 모델 토크나이저 데이터(Gemma = Gemma Terms of Use, Qwen2·Mistral·T5·UMT5 = Apache 계열), sd.cpp는 출처 표기 없음 → 사용자 결정: SDXL 전용 사본(CLIP만). 사용자 질문 "Flux2·Wan도 되냐" → 원본을 넣어도 이 프로젝트엔 이득 없음(학습기는 SDXL만)
+- 출처 전수 조사(소스의 "Port from/copy from/Adapted/Based on/Ref:" 주석 + 저장소 라이선스 API): 이식 = PyTorch(BSD), llama.cpp·NumCpp·k-diffusion·h3 업스케일러(MIT), sentencepiece·ideogram4(Apache-2.0). **`rng_philox.hpp` = AUTOMATIC1111 webui(AGPL-3.0)에서 "Port from"** → 사용자 결정(B): 제거. 참고(Ref)만: A1111(프롬프트 가중치 파싱·CLIP 청크, SDXL 경로에서 씀, 제거 불가), ComfyUI(GPL-3.0, ControlNet) 등 → THIRD_PARTY_LICENSES.md에 목록과 copyleft 표시
+- 사용자가 이해 확인한 것: Philox = seed로 노이즈를 만드는 난수 생성기 중 "NVIDIA PyTorch(A1111)와 같은 노이즈"를 내는 것. `cpu` RNG도 결정적이라 같은 seed → 같은 그림, 품질 같음, 샘플링 시간 같음(99.6 vs 99.5 s, 노이즈 생성은 원래 둘 다 CPU에서 하고 양도 미미). 잃는 것 = cuda RNG로 만든 그림(v0.5 이전, A1111 NVIDIA) seed 재현. ancestral 샘플러(euler_a)는 스텝마다 노이즈를 섞지만 같은 RNG라 결정적
+- 사본 만들기: `git archive 79dc7ca`(작업 트리 변경 섞이지 않게) → 1167개 중 604개(16MB). 뺀 것은 `REMOVED_FILES.txt`, 수정 8파일은 `patches/sdcpp-sdxl-only.patch`. CUDA 폴더 중 `registration.h`만 남김(생성 헤더가 무조건 include). git 설정 파일(.gitignore에 `tests/`, `build*/` → 사용자 저장소에서 파일이 조용히 빠질 뻔)도 뺌. 버전 문자열 CMake 고정
+- 실제로 쓰는 파일 판별: 컴파일러 의존 파일(.d) 기준으로는 `src/core/vulkan`(셰이더 내장)·`src/api/templates`(DGL 템플릿 내장)이 "미사용"으로 잡힘 → CMake가 빌드 중에 읽어 넣는 것이라 의존 기록에 안 나옴. 확실히 안 쓰는 CUDA·Metal만 뺌
+- 생성 비교 함정: 첫 대조에서 PSNR 26~28dB 차이 → 반복 실행·LoRA 없음으로 가르니 **기준 sd-cli 첫 실행만** 다름(기준 2회차 = 동봉판, 동봉판 반복 일치). v0.4의 "sd-cli at_runtime 실행 간 차이"와 같은 현상. 한 번의 비교로 결론 내리지 말 것
+- 도구 변경: 캐시 DGL `make_rng("cpu")`(posterior mode라 결과 그대로 — 비트 일치 확인), 서버 생성·eval_prompt `--rng cpu` 고정(원본 sd-cli를 지정해도 같은 그림), `ref_unet.dgl` `cpu`(기준값 x가 v0.5 이전 데이터와 달라짐, 비교는 유효: 2.315e-4), 서버·make_cache·eval이 동봉 sd-cli 자동 탐지(서버: 실행 파일 옆 → `../build-sdcli/bin/`)
+- 학습기용 패치 ggml과 sd-cli용 원본 ggml을 한 CMake 프로젝트에 넣을 수 없음(타깃 이름 `ggml` 충돌) → `tools/build_sd_cli.sh`로 별도 빌드, `.gitignore`에 `/build-sdcli/`, `/ggml-sdcpp/`

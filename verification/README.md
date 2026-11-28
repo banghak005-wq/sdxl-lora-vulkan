@@ -1,39 +1,38 @@
-# verification — 검증 결과물 (v0.5)
+# verification — 검증 결과물 (v0.6)
 
-이 폴더는 v0.5 코드(직사각형 비율 학습)를 실제로 돌린 **증거**다. 이전 판 검증은 [`v0.4/`](v0.4/README.md), [`v0.3/`](v0.3/README.md), [`v0.2/`](v0.2/README.md), [`v0.1/`](v0.1/README.md)에 그대로 있다 (학습한 LoRA 파일은 배포하지 않음).
-환경: AMD Radeon 660M (RDNA2 iGPU, 6 CU, UMA), Mesa 25.0.7 RADV, Vulkan 1.4, Linux 7.0, glibc 2.41, sd.cpp `master-1127-79dc7ca`. 로그의 경로는 `<work>`(작업 폴더)로 치환했다.
+이 폴더는 v0.6 코드(sd-cli 동봉)를 실제로 돌린 **증거**다. 이전 판 검증은 [`v0.5/`](v0.5/README.md), [`v0.4/`](v0.4/README.md), [`v0.3/`](v0.3/README.md), [`v0.2/`](v0.2/README.md), [`v0.1/`](v0.1/README.md)에 그대로 있다 (학습한 LoRA 파일은 배포하지 않음).
+환경: AMD Radeon 660M (RDNA2 iGPU, 6 CU, UMA), Mesa 25.0.7 RADV, Vulkan 1.4, Linux 7.0, glibc 2.41. 로그의 경로는 `<work>`(작업 폴더)로 치환했다.
+
+**무엇을 검증했나**: v0.6이 동봉하는 sd-cli(`third_party/stable-diffusion.cpp` = sd.cpp `79dc7ca`의 SDXL 전용 사본, Philox 제거, 범용 x86-64 빌드)가 지금까지 모든 검증에 쓴 sd-cli(같은 커밋의 수정 없는 빌드)와 **같은 결과를 내는지**. 학습기와 ggml 패치는 v0.5와 같다.
 
 ## 한눈에
 
 | 무엇을 | 결과 | 증거 |
 |---|---|---|
-| 정사각형 회귀 (v0.4 make_cache.py vs v0.5, 384px, 실제 sd-cli) | `.npy` 15개 **비트 일치**, `.check.png` 5장 **픽셀 일치** → 정사각형 사용자는 v0.4와 같은 캐시 | `logs/v05_rect_checks.txt` 1-a |
-| 직사각형 캐시 512x1024 / 256x512 | 그림 512x1024(너비x높이), 잠재값 `(1,4,128,64)` = 높이 128·너비 64. SDXL 크기 조건을 역산하면 (h, w) = (1024, 512) 순서 맞음 (`check_vector.py`) | 1-b |
-| UNet 순전파 vs sd.cpp (직사각형 256x512) | eps rel_l2 **2.339e-4** (정사각형 256px 때 2.3e-4와 같은 수준). 대조: 입력을 전치(높이↔너비)하면 4.98e-2(213배) → 축이 바뀌면 이 비교가 잡아냄 | 2, `sdxl_ref_r256x512/` |
-| 체크포인팅 기울기 = 전체 그래프 (실물 SDXL, 256x512) | LoRA 4.7e-7, LoCon 4.3e-7 (기준 1e-6 미만) | 3-a |
-| 축소판 UNet vs PyTorch (직사각형 8x16 세로, 16x8 가로) | LoRA·LoCon × CPU·Vulkan **8/8 PASS**, 기울기 rel_l2 1.4e-6~3.2e-6 (정사각형 때와 같은 수준) | 3-b |
-| 메모리 계획 `--mem-plan 64x128 --ckpt` | 계산 버퍼 1442 MiB = 512² 의 2.09배 (픽셀 2배), 가로·세로 바꿔도 같음. 실측 GTT 5.5GiB, guard 합계 최대 7.7GiB | 4 |
-| 서버 (가짜 학습기·sd-cli) | **61/61 PASS**: v0.4 56항목 + 직사각형 기본 폴더 `_768x512`·W·H 인자, 64 배수 아님·범위 밖 거부, 서버 DGL `prep` = make_cache.py `prep`(글자 단위), VAE 자동(512² 초과 CPU)·`vulkan` 강제 | `../tests/test_server.py` |
-| 실제 학습 512x1024 vs 정사각형 704 (500스텝, fp16) | 둘 다 넘침 0, 0인 모듈 0/560. 21.05 / 20.04 s/스텝 | `logs/v05_rect_training.txt` |
-| 생성 비교 (학습에 없던 1:2 세로 704x1408 + 512x1024, 27장) | LoRA 18장 모두 학습한 개, 기본 9장은 다른 개. 1:2에서 복제·늘어짐 없음. **직사각형·정사각형 학습 차이는 이 데이터에선 거의 없음** (원본이 거의 정사각형) | `../docs/images/rect_v05_*.png` |
+| 동봉 sd-cli를 v0.6 폴더에서 새로 빌드 (`tools/build_sd_cli.sh`, ggml도 GitHub에서 새로 받음) | 성공, 버전 `master-1127-79dc7ca+sdxl-only`, 의존 라이브러리·glibc 2.38+는 학습기와 같음 | `logs/v06_bundled_sdcli.txt` 빌드 |
+| 학습 캐시 (정사각형 384, 직사각형 768x512) | 기준 sd-cli + v0.5 도구(`cuda` RNG)와 `.npy` 30개 **비트 일치**, `.check.png` 10장 **픽셀 일치** | 1 |
+| SDXL 생성 (LoRA 있음·없음, 768x512) | 동봉 sd-cli 기본값(`cpu` RNG) = 기준 sd-cli `--rng cpu`, **픽셀 일치**. 반복 실행도 일치 | 2 |
+| `cuda`(Philox) RNG 제거 | `--rng cuda`, DGL `make_rng("cuda")` → 이유를 밝힌 오류로 종료. 기본값은 `cpu` | 3 |
+| UNet 출력 vs sd.cpp (`--check-ref`, 동봉 sd-cli로 기준값 새로 생성) | 정사각형 256: **2.315e-4**, 직사각형 256x512: **2.365e-4** (지금까지 2.3e-4와 같은 수준) | 4, `sdxl_ref_bundled_*/` |
+| 참고: CPU vs 660M 학습 속도 (512px) | 660M fp16 7.5 s/스텝, f32 12.4 / 6650H CPU 최적(6스레드) 26.9 → 660M이 3.6배 빠름. CPU·660M f32 손실 일치 | `logs/v06_cpu_vs_gpu.txt` |
+| 서버 (가짜 학습기·sd-cli) | **62/62 PASS**: v0.5 61항목 + 릴리스 구조(서버 옆에 sd-cli)에서 옵션 없이 sd-cli를 찾아 캐시 작업 실행 | `logs/v06_server_tests.txt` |
 
 ## 밟은 것
-- 512x1024 캐시를 Vulkan VAE로 인코드하자 **ErrorDeviceLost**(GPU 리셋, 곧 회복). sd.cpp Vulkan VAE의 큰 해상도 한계 → v0.5부터 512² 픽셀을 넘으면 VAE 자동 CPU (`--vae-backend auto`, 서버도 같음)
-- DGL에는 비교 연산자가 없어 `if lw > 0 {…}`가 문법 오류 → `ref_unet.dgl`은 `lw`/`lh`(잠재값 너비·높이)를 바로 쓰게 바꿈
-- 스텝 시간이 부하 시작 약 90초 뒤 1.4배로 늘어남 (재현됨, 원인 미확인, v0.5와 무관). 상세는 `logs/v05_rect_training.txt` 끝
+- 첫 비교에서 생성 그림이 PSNR 26~28dB로 달랐음 → 같은 조건 반복과 LoRA 없음 비교로 가려 보니, **기준 sd-cli의 첫 실행 한 번만 혼자 다른 것**이었음 (기준 2회차 = 동봉판, v0.4에서 기록한 sd-cli 실행 간 차이와 같은 현상). 동봉판은 매번 같음
+- 사본에 `.git`이 없어서 버전 문자열이 바깥 저장소의 커밋을 읽음 → CMake에 버전 고정
+- 생성되는 헤더(`sd_backend_extensions.h`)가 `core/cuda/registration.h`를 무조건 include → CUDA 폴더에서 그 파일 하나만 남김
+- `tools/ref_unet.dgl`도 `make_rng("cuda")`를 써서 동봉판에선 오류 → `cpu`로. 그래서 v0.5 이전 기준 데이터(`v0.1/`, `v0.2/`, `v0.5/sdxl_ref_r256x512/`)는 원본 sd-cli로만 다시 만들 수 있음 (비교 자체는 여전히 유효)
 
 ## 파일
-- `logs/v05_rect_checks.txt` — 1~4단계 (캐시, 순전파, 기울기, 메모리)
-- `logs/v05_rect_training.txt` — 실제 학습 두 개, 생성 비교 판정, 스텝 시간 관찰
-- `sdxl_ref_r256x512/` — 직사각형 기준값 (sd.cpp CPU, `ref_unet_r256x512.dgl` = `../tools/ref_unet.dgl`에서 `height = 512`, `lh = 64`만 바꾼 것). `GGML_VK_DISABLE_F16=1 ../build/sdxl_lora --check-ref sdxl_ref_r256x512 --native all` → 2.339e-4 (SDXL base 체크포인트 필요)
-- `check_vector.py` — 캐시의 잠재값 모양과 SDXL 크기 조건 (h, w) 역산 (numpy)
-- `png_px.py` — 표준 라이브러리만으로 PNG 픽셀 비교 (캐시 `.check.png`는 sd.cpp가 스크립트 전문을 넣어 파일 자체는 달라짐)
+- `logs/v06_bundled_sdcli.txt` — 빌드, 캐시·생성 대조, cuda RNG 거부, `--check-ref`
+- `logs/v06_server_tests.txt` — 서버 시험 62항목 출력
+- `sdxl_ref_bundled_sq256/`, `sdxl_ref_bundled_r256x512/` — 동봉 sd-cli(CPU)로 만든 기준값 (`ref_unet.dgl` 포함). `GGML_VK_DISABLE_F16=1 ../build/sdxl_lora --check-ref sdxl_ref_bundled_sq256 --native all` → 2.315e-4 (SDXL base 체크포인트 필요)
+- `png_px.py` — 표준 라이브러리만으로 PNG 픽셀 비교 (v0.5에서 만든 것)
 - `lora_norms.py`, `lora_filter.py`, `train_stats.py` — 이전 판과 같음
 
 ## 재현 (요약)
 ```sh
-python3 tools/make_cache.py dataset/dog cache/r512x1024 --width 512 --height 1024 --caption "a photo of sks dog" --sd-cli sd-cli
-build/sdxl_lora --train cache/r512x1024 --ckpt --native all --steps 500 --seed 42 --out out/dog_r512x1024.safetensors
-bash tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog_r512x1024 1 704x1408 42
-# 축소판: python3 tests/ref_tiny_unet.py --out t.gguf --size 8 --height 16 && build/tinyunet t.gguf
+tools/build_sd_cli.sh                      # build-sdcli/bin/sd-cli
+python3 tools/make_cache.py dataset/dog cache/x --size 384 --caption "a photo of sks dog"   # 동봉 sd-cli 자동
+# 기준 sd-cli(수정 없는 sd.cpp 79dc7ca)로 같은 캐시를 만들어 .npy를 cmp, 같은 seed --rng cpu 그림을 png_px.py로 비교
 ```

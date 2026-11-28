@@ -1,0 +1,43 @@
+# v0.6 동봉 sd-cli 검증 — 2026-11-29 KST, M8 (Radeon 660M, RADV Mesa 25.0.7)
+# 동봉 = third_party/stable-diffusion.cpp (sd.cpp 79dc7ca SDXL 전용 사본, philox 제거) + 수정 없는 ggml eeda9ec4, tools/build_sd_cli.sh로 v0.6 폴더에서 새로 빌드 (GGML_NATIVE=OFF)
+# 기준 = 지금까지 모든 검증에 쓴 sd-cli: 수정 없는 sd.cpp 79dc7ca + ggml eeda9ec4, GGML_NATIVE=ON, WebP/WebM 켬
+
+## 빌드
+stable-diffusion.cpp version master-1127-79dc7ca+sdxl-only, commit 79dc7ca
+준비됨: <work>/result/v0.6/build-sdcli/bin/sd-cli
+실행 파일: 61503728 바이트, 의존: libgomp.so.1 libvulkan.so.1 libstdc++.so.6 libm.so.6 libgcc_s.so.1 libc.so.6 /lib64/ld-linux-x86-64.so.2 , glibc 요구 GLIBC_2.38
+
+## 1. 학습 캐시: 동봉 sd-cli + v0.6 make_cache.py(make_rng("cpu")) vs 기준 sd-cli + v0.5 make_cache.py(make_rng("cuda"))
+sq384: .npy 15개 중 다름 0, .check.png 5 384x384 vs 384x384: 픽셀 완전 일치
+r768x512: .npy 15개 중 다름 0, .check.png 5 768x512 vs 768x512: 픽셀 완전 일치
+→ 비트 일치. VAE posterior "mode"라 RNG 종류와 무관 (cuda→cpu 바꿔도 같음), 이식 가능 빌드·SDXL 전용 패치도 영향 없음
+
+## 2. 생성 (768x512, 12스텝, cfg 7, seed 42, LoRA at_runtime, --vae-tiling --flash-attn auto,vae=off)
+lora_old_cpu_1.png vs lora_old_cpu_2.png: 다른 픽셀 98.06%, 평균 |차| 4.302, 최대 215, PSNR 28.5 dB
+lora_old_cpu_2.png vs lora_new_default_1.png: 다른 픽셀 0.00%, 평균 |차| 0.000, 최대 0, PSNR 168.1 dB
+lora_new_default_1.png vs lora_new_default_2.png: 다른 픽셀 0.00%, 평균 |차| 0.000, 최대 0, PSNR 168.1 dB
+lora_new_default_1.png vs lora_new_cpu.png: 다른 픽셀 0.00%, 평균 |차| 0.000, 최대 0, PSNR 168.1 dB
+nolora_old_cpu.png vs nolora_new_default.png: 다른 픽셀 0.00%, 평균 |차| 0.000, 최대 0, PSNR 168.1 dB
+→ 동봉 sd-cli(기본값 = --rng cpu) = 기준 sd-cli --rng cpu, LoRA 있음·없음 모두 픽셀 일치, 반복 실행도 일치
+  기준 sd-cli의 첫 실행 한 번만 혼자 다름(PSNR 28dB): 기준 sd-cli 자체의 실행 간 차이 (v0.4 기록과 같은 현상). 앞선 예비 대조에서도 같았음:
+  (예비, cuda RNG) 기준 1회차 vs 기준 2회차 다름 / 기준 2회차 = philox 제거 전 동봉판 / 동봉판 1·2회차 일치 / LoRA 없음 일치
+  샘플링 시간 cuda vs cpu RNG: 99.6 vs 99.5 s (기준), 103.0 vs 102.7 s (동봉, 범용 x86-64 빌드라 약 3% 느림)
+
+## 3. cuda(Philox) RNG 제거 확인
+sd-cli --rng cuda: 1줄 오류, 종료 코드 1
+[E] generate failed: line 51, column 18: cuda RNG (Philox) is not included in this SDXL-only sd-cli build (sdxl-lora-vulkan: the upstream implementation is a port of AGPL-3.0 code). Use --rng cpu (the default here). --- 
+DGL make_rng("cuda"): 종료 코드 1 (같은 오류), DGL make_rng(seed = 0) 기본값: 종료 코드 0 (cpu)
+
+## 4. --check-ref (동봉 sd-cli로 tools/ref_unet.dgl(make_rng("cpu")) 기준값 새로 생성 → 학습기 UNet, GGML_VK_DISABLE_F16=1 --native all)
+check sq256 rc=0 eps rel_l2 vs sd.cpp = 2.315e-04  (eps std ours 0.6672)
+check r256x512 rc=0 eps rel_l2 vs sd.cpp = 2.365e-04  (eps std ours 0.6617)
+→ 정사각형 256 / 직사각형 256x512 모두 지금까지(2.3e-4)와 같은 수준. 기준 데이터: verification/sdxl_ref_bundled_*
+
+## 5. 서버 시험: 62/62 PASS (v0.6 추가: 릴리스 구조로 옵션 없이 띄우면 옆의 sd-cli로 캐시 작업 실행)
+
+guard 합계 최대: 대조 peak_sum=7815MiB, check-ref peak_sum=7031MiB
+
+## 6. Release 묶음 그대로 끝까지 (sdxl-lora-vulkan-v0.6-linux-x86_64.tar.gz를 풀어서)
+- `./sdxl_lora_server --root ../root --token auto` (--cli/--sd-cli/--tools 없이) → 학습기·sd-cli·tools/guard.sh 자동 탐지, guard 자동 부착
+- 큐: cache {size 512} → train {5스텝} → generate {512x512, 10스텝, LoRA} 모두 done. 캐시 DGL make_rng("cpu"), 생성 명령에 --rng cpu, 학습 잠재값 64x64, LoRA 1680 텐서
+- guard 합계 최대 peak_sum=7806MiB. 시험 서버는 끝난 뒤 종료

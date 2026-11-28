@@ -12,3 +12,7 @@
 *.safetensors
 *.ckpt
 /bin/
+
+# v0.6: 번들 sd-cli 빌드 (tools/build_sd_cli.sh)
+/build-sdcli/
+/ggml-sdcpp/

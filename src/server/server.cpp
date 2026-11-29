@@ -1,4 +1,4 @@
-// sdxl_lora_server (v0.6): GPU 작업 큐 웹서버
+// sdxl_lora_server (v0.7): GPU 작업 큐 웹서버
 //
 // 작업(캐시 만들기 / LoRA 학습 / 이미지 생성)을 여러 개 넣어 두면 한 번에 하나씩 차례로 실행한다.
 // GPU 메모리 때문에 동시 실행은 하지 않는다. 각 작업은 별도 프로세스 그룹으로 실행되므로 끝나거나 중지되면
@@ -165,6 +165,27 @@ static std::string need_path(const json & p, const char * k, const std::string &
 static std::string root_path(const std::string & p) {  // 설정 경로 (상대면 root 기준)
     return fs::path(p).is_absolute() ? p : (g_cfg.root / p).string();
 }
+// v0.7: <root>/models 바로 아래의 .safetensors는 심볼릭 링크라도 바탕 모델로 허용 (서버를 띄운 사람이 둔 것 = --model과 같은 신뢰).
+// 큰 모델 파일을 다른 곳에 두고 링크하는 경우가 흔함. 하위 폴더·"..", 다른 확장자는 안 됨
+static bool model_in_models_dir(const std::string & v, fs::path & out) {
+    if (v.empty()) return false;
+    const fs::path lex = (fs::path(v).is_absolute() ? fs::path(v) : g_cfg.root / v).lexically_normal();
+    if (lex.parent_path() != (g_cfg.root / "models").lexically_normal() || lex.extension() != ".safetensors") return false;
+    out = lex;
+    return true;
+}
+
+// v0.7: 작업의 바탕 모델 (model 키, 없으면 서버 --model). 캐시·학습·생성이 같은 모델을 써야 함 (파생 모델은 텍스트 인코더도 다름)
+static std::string job_model(const json & p) {
+    if (!p.contains("model") || str(p, "model").empty()) return root_path(g_cfg.model);
+    fs::path m;
+    if (model_in_models_dir(str(p, "model"), m)) {
+        if (!fs::is_regular_file(m)) throw std::runtime_error("model: 없음 (" + str(p, "model") + ")");
+        return m.string();
+    }
+    return need_path(p, "model", "", true);
+}
+
 static void check_range(const char * k, double v, double lo, double hi) {
     if (!(v >= lo && v <= hi)) throw std::runtime_error(std::string(k) + ": " + fmt("%g", lo) + "~" + fmt("%g", hi) + " 범위여야 함");
 }
@@ -207,7 +228,7 @@ static std::string cache_default_dst(const json & p) {
 // 이미지 → 가운데를 목표 비율 W:H로 가장 크게 자르기 → W×H로 bicubic+antialias 축소 → VAE 잠재값, 캡션 → crossattn/vector (.npy)
 // (v0.5: W≠H 직사각형. W=H면 v0.4의 정사각형 자르기와 같은 결과)
 static std::string write_cache_script(const std::string & src, const std::string & dst, int W, int H, const std::string & caption,
-                                      const std::string & prefix, bool vae_cpu) {
+                                      const std::string & prefix, bool vae_cpu, const std::string & model) {
     auto q = [](const std::string & s) { return json(s).dump(-1, ' ', true); };  // JSON 문자열 리터럴 (비ASCII는 \uXXXX, 파이썬 json.dumps와 같음)
     static const std::set<std::string> exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp"};
     std::vector<fs::path> files;
@@ -255,7 +276,7 @@ static std::string write_cache_script(const std::string & src, const std::string
       << "    return tensor::interpolate(sq, axes = [1, 2], size = [W, H], mode = \"bicubic\", antialias = true)\n"
       << "}\n\n"
       << "fn main() {\n"
-      << "    text = load_text_encoder(" << q(root_path(g_cfg.model)) << ", family = \"sdxl\", backend = \"cpu\")\n"
+      << "    text = load_text_encoder(" << q(model) << ", family = \"sdxl\", backend = \"cpu\")\n"  // v0.7: 작업의 바탕 모델 (파생 모델은 CLIP도 다름)
       << "    vae = load_vae(" << q(root_path(g_cfg.vae)) << ", family = \"sdxl\", conv_scale = 0.03125, flash_attn_mode = \"off\""
       << (vae_cpu ? ", backend = \"cpu\"" : "") << ")\n"
       << "    rng = make_rng(\"cpu\", seed = 0)  # v0.6: 번들 sd-cli엔 cuda(Philox) RNG 없음. posterior mode라 결과는 같음\n";
@@ -298,7 +319,14 @@ static std::vector<std::string> build_args(const Job & j, std::vector<std::pair<
         const std::string native = str(p, "native", "all");
         if (!native.empty()) a.insert(a.end(), {"--native", native});
         if (p.contains("resume") && !str(p, "resume").empty()) a.insert(a.end(), {"--resume", need_path(p, "resume", "", true)});
-        a.insert(a.end(), {"--model", p.contains("model") ? need_path(p, "model", "", true) : root_path(g_cfg.model)});
+        a.insert(a.end(), {"--model", job_model(p)});
+        for (auto k : {"prediction", "zsnr"}) {  // v0.7: auto | eps | v, auto | on | off (비우면 auto = 체크포인트 표식)
+            const std::string v = str(p, k);
+            static const std::set<std::string> okp = {"auto", "eps", "v"}, okz = {"auto", "on", "off"};
+            if (v.empty()) continue;
+            if (!(std::string(k) == "prediction" ? okp : okz).count(v)) throw std::runtime_error(std::string(k) + ": 허용되지 않는 값 " + v);
+            a.insert(a.end(), {std::string("--") + k, v});
+        }
         if (p.contains("loss_scale")) {
             const auto & v = p["loss_scale"];
             if (v.is_string() && v.get<std::string>() == "dynamic") a.insert(a.end(), {"--loss-scale", "dynamic"});
@@ -329,10 +357,14 @@ static std::vector<std::string> build_args(const Job & j, std::vector<std::pair<
             lora_dir = lf.parent_path().string();
         }
         const std::string out = (job_dir(j.id) / "image.png").string();
-        a = {g_cfg.sd_cli, "-m", root_path(g_cfg.model), "--vae", root_path(g_cfg.vae), "-p", prompt, "-W", fmt("%.0f", w), "-H",
+        a = {g_cfg.sd_cli, "-m", job_model(p), "--vae", root_path(g_cfg.vae), "-p", prompt, "-W", fmt("%.0f", w), "-H",
              fmt("%.0f", h), "--steps", fmt("%.0f", st), "--cfg-scale", fmt("%g", cfg), "--seed", fmt("%.0f", num(p, "seed", 42)), "--rng", "cpu",  // v0.6: cpu RNG 고정 (번들 sd-cli 기본값, 원본 sd-cli를 써도 같은 그림)
              "-o", out};
         if (!str(p, "negative").empty()) a.insert(a.end(), {"-n", str(p, "negative")});
+        if (!str(p, "prediction").empty() && str(p, "prediction") != "auto") {  // v0.7: sd-cli는 v_pred 표식으로 자동 판별. 표식 없는 v 모델용
+            if (str(p, "prediction") != "eps" && str(p, "prediction") != "v") throw std::runtime_error("prediction: auto | eps | v");
+            a.insert(a.end(), {"--prediction", str(p, "prediction")});
+        }
         if (!lora_dir.empty()) a.insert(a.end(), {"--lora-model-dir", lora_dir});
         for (auto & x : split_ws(g_cfg.sd_args)) a.push_back(x);
     } else if (j.type == "cache") {
@@ -345,7 +377,7 @@ static std::vector<std::string> build_args(const Job & j, std::vector<std::pair<
         // vae_backend: "cpu" | "vulkan" | 그 밖(자동). 자동은 512x512 픽셀을 넘으면 CPU (v0.5: 512x1024 Vulkan VAE 인코드가 GPU 리셋(device lost)을 냄)
         const std::string vb = str(p, "vae_backend");
         const bool vae_cpu = vb == "cpu" || (vb != "vulkan" && (long) W * H > 512L * 512);
-        const std::string script = write_cache_script(src, dst, W, H, str(p, "caption"), str(p, "prefix"), vae_cpu);
+        const std::string script = write_cache_script(src, dst, W, H, str(p, "caption"), str(p, "prefix"), vae_cpu, job_model(p));
         a = {g_cfg.sd_cli, "-M", "dgl", "--script", script, "-t", std::to_string(g_cfg.threads > 0 ? (unsigned) g_cfg.threads : std::max(1u, std::thread::hardware_concurrency()))};
     } else {
         throw std::runtime_error("type: cache | train | generate");
@@ -366,6 +398,7 @@ static void validate(const std::string & type, const json & p) {
     // build_args는 존재하는 경로를 요구하므로 여기서는 형식만 확인
     auto chk = [&](const char * k) {
         fs::path o;
+        if (std::string(k) == "model" && model_in_models_dir(str(p, k), o)) return;  // v0.7: models/ 아래 링크 허용
         if (p.contains(k) && !str(p, k).empty() && !resolve_in_root(str(p, k), o))
             throw std::runtime_error(std::string(k) + ": --root 안의 경로여야 함");
     };
@@ -376,10 +409,11 @@ static void validate(const std::string & type, const json & p) {
         if (str(p, "prompt").empty()) throw std::runtime_error("prompt가 필요함");
         if (g_cfg.sd_cli.empty()) throw std::runtime_error("서버에 --sd-cli가 설정되지 않음");
         chk("lora");
+        chk("model");
     } else if (type == "cache") {
         if (str(p, "src").empty()) throw std::runtime_error("src(이미지 폴더)가 필요함");
         if (g_cfg.sd_cli.empty()) throw std::runtime_error("서버에 --sd-cli가 설정되지 않음");
-        for (auto k : {"src", "dst"}) chk(k);
+        for (auto k : {"src", "dst", "model"}) chk(k);
         int W, H;
         cache_dims(p, W, H, true);
     } else {
@@ -642,7 +676,18 @@ static json job_view(const Job & j, bool detail) {
 
 // ---------- 목록 (폼에서 고를 것들) ----------
 static json list_files() {
-    json o = {{"loras", json::array()}, {"caches", json::array()}, {"image_dirs", json::array()}};
+    json o = {{"loras", json::array()}, {"caches", json::array()}, {"image_dirs", json::array()}, {"models", json::array()}};
+    {  // v0.7: 바탕 모델 후보 = <root>/models 의 .safetensors (VAE 이름은 뺌)
+        std::error_code mec;
+        const fs::path md = fs::path(g_cfg.root) / "models";
+        if (fs::is_directory(md, mec))
+            for (auto & e : fs::directory_iterator(md, mec)) {
+                std::string n = e.path().filename().string(), lo = n;
+                std::transform(lo.begin(), lo.end(), lo.begin(), ::tolower);
+                if (e.path().extension() == ".safetensors" && lo.find("vae") == std::string::npos) o["models"].push_back("models/" + n);  // 링크여도 이 이름으로
+            }
+        std::sort(o["models"].begin(), o["models"].end());
+    }
     static const std::set<std::string> skip = {"models", "jobs", ".cache", ".git", "build", "ggml"};
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(g_cfg.root, fs::directory_options::skip_permission_denied, ec);
@@ -911,7 +956,7 @@ int main(int argc, char ** argv) {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) { res.set_content(PAGE, "text/html; charset=utf-8"); });
     } else if (g_cfg.ui == "off") {
         svr.Get("/", [](const httplib::Request &, httplib::Response & res) {
-            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.6"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
+            reply(res, 200, {{"name", "sdxl_lora_server"}, {"version", "0.7"}, {"ui", "off"}, {"auth", !g_cfg.token.empty()},
                              {"api", {"GET /api/config", "GET /api/jobs", "POST /api/jobs", "GET /api/jobs/<id>", "GET /api/jobs/<id>/log",
                                       "POST /api/jobs/<id>/cancel|kill|move|remove", "POST /api/jobs/remove-many",
                                       "POST /api/queue/cancel-all|pause|resume", "GET /api/list", "GET /files/<path>"}}});
@@ -1096,7 +1141,7 @@ int main(int argc, char ** argv) {
         res.set_content(id ? read_tail(job_dir(id) / "log.txt", 8u << 20) : "", "text/plain; charset=utf-8");
     });
 
-    printf("sdxl_lora_server v0.6: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
+    printf("sdxl_lora_server v0.7: http://%s:%d  (root %s)\n", host.c_str(), port, g_cfg.root.c_str());
     printf("  웹 화면 %s%s\n", g_cfg.ui == "builtin" ? "내장" : g_cfg.ui == "off" ? "끔 (API만)" : g_cfg.ui.c_str(),
            g_cfg.cors.empty() ? "" : ("  CORS 허용: " + g_cfg.cors).c_str());
     printf("  학습기 %s\n  sd-cli %s\n  tools %s\n  guard %s (합계 한도 %d MiB)  인증 %s\n", g_cfg.cli.c_str(),

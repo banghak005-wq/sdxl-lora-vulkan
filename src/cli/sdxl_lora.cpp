@@ -11,6 +11,8 @@
 //                        --resume <lora.safetensors> (이어서 학습. --lr 0이면 고정 seed 손실 평가용)
 //                        --loss-scale <S|dynamic> (v0.3, fp16 행렬곱 학습용 손실 스케일링. 기본: fp16 행렬곱이면 dynamic, 아니면 1)
 //                        --loss-scale-init S (dynamic 시작값, 기본 32768) --loss-scale-window N (연속 정상 N스텝마다 ×2, 기본 200)
+//                        --prediction auto|eps|v (v0.7, 기본 auto: 체크포인트에 v_pred 키가 있으면 v), --zsnr auto|on|off (v0.7, zero terminal SNR 노이즈 일정.
+//                          auto: ztsnr 키가 있거나 v-pred면 on). SDXL 파생 체크포인트(Illustrious, NoobAI 등) --model로, bf16/f32 가중치는 f16으로 올림
 //
 // 공통 옵션: --model <sd_xl_base.safetensors> --backend vulkan|cpu --native <ops> --conv-f16 --threads N
 #include "ggml.h"
@@ -66,6 +68,9 @@ struct Opts {
     std::string ls_mode;
     float       ls_init   = 32768.0f;
     int         ls_window = 200;
+    // v0.7: 예측 방식과 노이즈 일정
+    std::string prediction = "auto";  // auto | eps | v
+    std::string zsnr       = "auto";  // auto | on | off
 };
 
 // 손실 스케일링 (fp16 행렬곱 학습용, v0.3)
@@ -142,7 +147,53 @@ static double rel_l2(const std::vector<float> & a, const std::vector<float> & b)
     return sqrt(num / den);
 }
 
-// UNet 가중치: 2D/4D는 파일 타입(f16) 그대로, 1D(bias, norm)는 f32로 바꿔 올린다
+// v0.7: 예측 방식(eps/v)과 zero terminal SNR 결정. auto는 체크포인트의 표식 키(v_pred, ztsnr: ComfyUI·sd.cpp가 쓰는 관례)로
+struct Parameterization {
+    bool vpred = false, zsnr = false;
+};
+
+static Parameterization resolve_parameterization(const StFile & st, const Opts & O) {
+    Parameterization p;
+    const bool has_v = st.tensors.count("v_pred") > 0, has_z = st.tensors.count("ztsnr") > 0;
+    if (O.prediction == "v") p.vpred = true;
+    else if (O.prediction == "eps") p.vpred = false;
+    else if (O.prediction == "auto") p.vpred = has_v;
+    else throw std::runtime_error("--prediction: auto | eps | v");
+    if (O.zsnr == "on") p.zsnr = true;
+    else if (O.zsnr == "off") p.zsnr = false;
+    else if (O.zsnr == "auto") p.zsnr = has_z || p.vpred;
+    else throw std::runtime_error("--zsnr: auto | on | off");
+    if (p.zsnr && !p.vpred) printf("경고: eps 예측에 zero terminal SNR → 마지막 단계(순수 노이즈)에서 eps 정답 = 입력이라 의미 없음 (v-pred와 같이 쓸 것)\n");
+    printf("예측 방식: %s, 노이즈 일정: %s (체크포인트 표식 v_pred=%s ztsnr=%s)\n", p.vpred ? "v-prediction" : "eps",
+           p.zsnr ? "zero terminal SNR" : "SDXL 기본", has_v ? "있음" : "없음", has_z ? "있음" : "없음");
+    return p;
+}
+
+// 학습 정답: eps면 노이즈, v면 v = sqrt(ā)·노이즈 − sqrt(1−ā)·x0 (diffusers DDPMScheduler.get_velocity와 같은 식)
+static inline float train_target(bool vpred, double ac, float noise, float x0) {
+    return vpred ? (float) (sqrt(ac) * noise - sqrt(1.0 - ac) * x0) : noise;
+}
+
+// v0.7 검증용: SDXL_DUMP_TARGET=<폴더>이면 1번째 스텝의 t, ā, x0, x_t, 정답을 .npy로 (tests/check_vpred_target.py가 diffusers와 대조)
+static void dump_target(int step, int ti, double ac, const Npy & x0, const std::vector<float> & xt, const std::vector<float> & tgt,
+                        const std::vector<float> & raw_noise, const Parameterization & par) {
+    const char * d = getenv("SDXL_DUMP_TARGET");
+    if (!d || step != 1) return;
+    std::filesystem::create_directories(d);
+    const std::string p(d);
+    const std::vector<float> meta = {(float) ti, (float) ac, par.vpred ? 1.0f : 0.0f, par.zsnr ? 1.0f : 0.0f};
+    npy_save(p + "/meta.npy", {4}, meta.data());
+    npy_save(p + "/x0.npy", x0.shape, x0.data.data());
+    npy_save(p + "/xt.npy", x0.shape, xt.data());
+    npy_save(p + "/target.npy", x0.shape, tgt.data());
+    npy_save(p + "/noise.npy", x0.shape, raw_noise.data());
+    std::vector<double> acs = DiscreteSchedule(par.zsnr).alphas_cumprod;
+    std::vector<float>  acf(acs.begin(), acs.end());
+    npy_save(p + "/alphas_cumprod.npy", {1000}, acf.data());
+    printf("[dump] %s: t=%d ā=%.6g\n", d, ti, ac);
+}
+
+// UNet 가중치: 2D/4D는 f16, 1D(bias, norm)는 f32로 바꿔 올린다
 struct UNetWeights {
     ggml_context *                       ctx = nullptr;
     ggml_backend_buffer_t                buf = nullptr;
@@ -159,7 +210,8 @@ struct UNetWeights {
             const int nd = (int) e->shape.size();
             for (int i = 0; i < nd; i++) ne[i] = e->shape[nd - 1 - i];
             const ggml_type ft = StFile::to_ggml(e->dtype);
-            ggml_tensor *   t  = ggml_new_tensor(ctx, nd == 1 ? GGML_TYPE_F32 : ft, nd, ne);
+            (void) ft;  // v0.7: 원본이 bf16/f32여도 2D/4D는 f16 (SDXL 원본과 같은 타입, 검증한 Vulkan 경로). 1D는 f32
+            ggml_tensor *   t  = ggml_new_tensor(ctx, nd == 1 ? GGML_TYPE_F32 : GGML_TYPE_F16, nd, ne);
             const std::string name = k.substr(strlen(UNET_PREFIX));
             ggml_set_name(t, name.c_str());
             T[name] = t;
@@ -215,6 +267,7 @@ struct LoraSet {
     ggml_context *                       ctx   = nullptr;
     ggml_backend_buffer_t                buf   = nullptr;
     int                                  rank = 0, conv_rank = 0;
+    bool                                 vpred = false, zsnr = false;  // v0.7: 메타데이터용 (kohya ss_v_parameterization 등)
     float                                alpha = 0, conv_alpha = 0;
 
     static bool ends_with(const std::string & n, const char * suf) {
@@ -399,6 +452,8 @@ struct LoraSet {
         h["__metadata__"] = {{"ss_network_module", "networks.lora"}, {"ss_network_dim", std::to_string(rank)},
                              {"ss_network_alpha", std::to_string(alpha)}, {"ss_base_model_version", "sdxl_base_v1-0"},
                              {"ss_steps", std::to_string(step)}, {"trainer", "sdxl-vulkan (ggml)"}};
+        if (vpred) h["__metadata__"]["ss_v_parameterization"] = "True";  // kohya sd-scripts와 같은 키
+        if (zsnr) h["__metadata__"]["ss_zero_terminal_snr"] = "True";
         if (conv_rank > 0) {  // kohya와 같게 network_args에 conv_dim/conv_alpha (JSON 문자열)
             h["__metadata__"]["ss_network_args"] =
                 nlohmann::json{{"conv_dim", std::to_string(conv_rank)}, {"conv_alpha", std::to_string(conv_alpha)}}.dump();
@@ -720,10 +775,13 @@ static int train(const Opts & O, ggml_backend_t backend) {
 
     std::mt19937 rng(O.seed);
     StFile       st(O.model);
+    const Parameterization par = resolve_parameterization(st, O);
     UNetWeights  w;
     w.load(st, backend);
     LoraSet lora;
     lora.create(w, O.rank, O.alpha, O.conv_rank, O.conv_alpha, backend, rng);
+    lora.vpred = par.vpred;
+    lora.zsnr  = par.zsnr;
     if (!O.lora_in.empty()) {
         StFile      lf(O.lora_in);
         lora.load_kohya(lf);
@@ -811,12 +869,12 @@ static int train(const Opts & O, ggml_backend_t backend) {
     }
     ggml_tensor * loss_grad = ggml_graph_get_grad_acc(gf, loss);
 
-    DiscreteSchedule                    sch;
+    DiscreteSchedule                    sch(par.zsnr);
     std::uniform_int_distribution<int>  Ut(O.t_min, O.t_max);
     std::uniform_int_distribution<int>  Us(0, (int) data.size() - 1);
     std::normal_distribution<float>     N01(0.0f, 1.0f);
     const float                         beta1 = 0.9f, beta2 = 0.999f, aeps = 1e-8f, wd = 0.01f;
-    std::vector<float>                  xt(Wd * H * 4), noise(xt.size());
+    std::vector<float>                  xt(Wd * H * 4), noise(xt.size()), raw_noise(xt.size());
     double                              ema = -1, t_sum = 0, l_sum = 0;
 
     for (int step = 1; step <= O.steps; step++) {
@@ -824,9 +882,12 @@ static int train(const Opts & O, ggml_backend_t backend) {
         const int      ti = Ut(rng);
         const double   ac = sch.alphas_cumprod[ti];
         for (size_t i = 0; i < xt.size(); i++) {
-            noise[i] = N01(rng);
-            xt[i]    = (float) (sqrt(ac) * s.latent.data[i] + sqrt(1.0 - ac) * noise[i]);
+            const float n = N01(rng);
+            raw_noise[i]  = n;
+            xt[i]         = (float) (sqrt(ac) * s.latent.data[i] + sqrt(1.0 - ac) * n);
+            noise[i]      = train_target(par.vpred, ac, n, s.latent.data[i]);  // 손실의 정답 (eps면 노이즈 그대로 = v0.6과 같음)
         }
+        dump_target(step, ti, ac, s.latent, xt, noise, raw_noise, par);
         const float tf = (float) ti;
         ggml_backend_tensor_set(in_x, xt.data(), 0, xt.size() * 4);
         ggml_backend_tensor_set(in_noise, noise.data(), 0, noise.size() * 4);
@@ -919,10 +980,13 @@ static int train_ckpt(const Opts & O, ggml_backend_t backend_in) {
 
     std::mt19937 rng(O.seed);
     StFile       st(O.model);
+    const Parameterization par = resolve_parameterization(st, O);
     UNetWeights  w;
     w.load(st, backend);
     LoraSet lora;
     lora.create(w, O.rank, O.alpha, O.conv_rank, O.conv_alpha, backend, rng);
+    lora.vpred = par.vpred;
+    lora.zsnr  = par.zsnr;
     if (!meta && !O.lora_in.empty()) {
         StFile      lf(O.lora_in);
         lora.load_kohya(lf);
@@ -1174,12 +1238,12 @@ static int train_ckpt(const Opts & O, ggml_backend_t backend_in) {
     for (ggml_tensor * m : lora.m) zero_tensor(m);
     for (ggml_tensor * v : lora.v) zero_tensor(v);
 
-    DiscreteSchedule                   sch;
+    DiscreteSchedule                   sch(par.zsnr);
     std::uniform_int_distribution<int> Ut(O.t_min, O.t_max);
     std::uniform_int_distribution<int> Us(0, (int) data.size() - 1);
     std::normal_distribution<float>    N01(0.0f, 1.0f);
     const float                        beta1 = 0.9f, beta2 = 0.999f, aeps = 1e-8f, wd = 0.01f;
-    std::vector<float>                 xt(Wd * H * 4), nz(xt.size());
+    std::vector<float>                 xt(Wd * H * 4), nz(xt.size()), raw_noise(xt.size());
     double                             ema = -1, t_sum = 0, l_sum = 0;
     int                                opt_step = 0;  // AdamW 스텝 (건너뛴 스텝은 안 셈)
     const int                          steps = O.grad_check ? 2 : O.steps;  // grad-check: 스텝 간 문제도 잡게 2번째 스텝에서 비교
@@ -1189,9 +1253,12 @@ static int train_ckpt(const Opts & O, ggml_backend_t backend_in) {
         const int      ti = Ut(rng);
         const double   ac = sch.alphas_cumprod[ti];
         for (size_t i = 0; i < xt.size(); i++) {
-            nz[i] = N01(rng);
-            xt[i] = (float) (sqrt(ac) * s.latent.data[i] + sqrt(1.0 - ac) * nz[i]);
+            const float n = N01(rng);
+            raw_noise[i]  = n;
+            xt[i]         = (float) (sqrt(ac) * s.latent.data[i] + sqrt(1.0 - ac) * n);
+            nz[i]         = train_target(par.vpred, ac, n, s.latent.data[i]);  // 손실의 정답 (eps면 노이즈 그대로 = v0.6과 같음)
         }
+        dump_target(step, ti, ac, s.latent, xt, nz, raw_noise, par);
         const float tf = (float) ti;
         ggml_backend_tensor_set(x_in, xt.data(), 0, xt.size() * 4);
         ggml_backend_tensor_set(noise, nz.data(), 0, nz.size() * 4);
@@ -1309,6 +1376,8 @@ int main(int argc, char ** argv) {
         else if (a == "--t-max") O.t_max = atoi(next().c_str());
         else if (a == "--threads") O.threads = atoi(next().c_str());
         else if (a == "--loss-scale") O.ls_mode = next();
+        else if (a == "--prediction") O.prediction = next();
+        else if (a == "--zsnr") O.zsnr = next();
         else if (a == "--loss-scale-init") O.ls_init = (float) atof(next().c_str());
         else if (a == "--loss-scale-window") O.ls_window = atoi(next().c_str());
         else if (a == "--native") {

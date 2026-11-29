@@ -1,7 +1,9 @@
 > ⚠️ **이 문서는 AI(코딩 에이전트/LLM)가 읽고 이 저장소를 설명·수정하도록 쓴 것이다. 사람이 읽으라고 쓴 문서가 아니다.** 압축된 서술, 내부 용어, 파일·함수 이름 위주라 사람에게는 읽기 불편할 수 있다. 사람은 README.md(영어) / README.ko.md(한국어)를 볼 것.
 
-# for_ai.md — SDXL LoRA 학습 on Vulkan v0.6
+# for_ai.md — SDXL LoRA 학습 on Vulkan v0.7
 
+> v0.7 = v0.6 + **SDXL 파생 체크포인트(Illustrious, NoobAI 등) + v-prediction + zero terminal SNR**. 학습기: `--prediction auto|eps|v`·`--zsnr auto|on|off`(체크포인트 표식 `v_pred`·`ztsnr` 자동), v 정답 `sqrt(ā)·ε − sqrt(1−ā)·x0`(그래프 무변경, CPU에서 넣는 정답만), `DiscreteSchedule(zsnr)`(Lin 외 2023 Algorithm 1), bf16·f32 UNet 가중치 → f16, LoRA 메타 `ss_v_parameterization`·`ss_zero_terminal_snr`, `SDXL_DUMP_TARGET` + `tests/check_vpred_target.py`. 동봉 sd-cli 9번째 수정 = ztsnr 표식 → zero-SNR(ComfyUI 방식, 마지막 ā 4.897e-8). 서버: 작업별 `model`, 학습 `prediction`/`zsnr`, 생성 `prediction`, 목록 `models`. SDXL 원본 eps 학습·sd-cli 그림은 v0.6과 비트·픽셀 일치. 바뀐 곳: 1.1, 1.8, 1.13, 1.15, 1.18, 2.17
+>
 > v0.6 = v0.5 + **sd-cli 동봉**: `third_party/stable-diffusion.cpp/`(sd.cpp `79dc7ca`의 SDXL 전용 사본, 604/1167 파일, 8파일 수정 = `patches/sdcpp-sdxl-only.patch`, 뺀 목록 `REMOVED_FILES.txt`, 설명 `SDXL_ONLY.md`) + `tools/build_sd_cli.sh`(수정 없는 ggml eeda9ec4를 `ggml-sdcpp/`에 받아 `build-sdcli/bin/sd-cli`) + Release에 sd-cli. **Philox(`cuda` RNG) 제거**(원본이 AGPL-3.0 코드 이식이라 표기) → 기본 `cpu` RNG, 캐시 DGL `make_rng("cpu")`, 서버·eval 생성 `--rng cpu` 고정. 서버·make_cache.py·eval_prompt.sh가 동봉 sd-cli 자동 탐지. 학습기·ggml 패치는 v0.5와 같음. 바뀐 곳: 1.3, 1.11, 1.15, 1.16, 1.17, 1.18, 2.16
 >
 > v0.5 = v0.4 + **직사각형(비율) 학습**: 캐시 `--width/--height`(make_cache.py·서버 `write_cache_script` 두 곳, 웹 폼·"한 번에" 탭), 목표 비율로 가운데 자르기 + SDXL 크기 조건에 실제 W·H, `--mem-plan WxH`, `eval_prompt.sh` 크기 `WxH`, `ref_unet.dgl` `lw/lh`, `ref_tiny_unet.py --height`, VAE 자동 CPU(512² 픽셀 초과). 학습기 학습 경로·ggml은 v0.4와 같음(원래 H·W를 따로 다룸). 정사각형 캐시는 v0.4와 비트 일치. 바뀐 곳: 1.1, 1.8, 1.10, 1.13, 1.14, 1.15, 1.16, 1.18, 2.15
@@ -12,7 +14,7 @@
 >
 > v0.2 = v0.1 + **합성곱 LoRA(LoCon, `--conv-rank`)** + guard 측정 수정(cgroup 장부, 1.16/2.12). 옵션을 안 쓰면 v0.1과 비트 단위로 같은 학습. 바뀐 곳: 1.1, 1.4, 1.5, 1.8, 1.10, 1.13, 1.14, 1.15, 1.18, 1.19, 2.12
 
-> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로, v0.4 시절 `verification/logs/v04_*`는 `verification/v0.4/logs/`로, v0.5 시절 `logs/v05_*`·`sdxl_ref_r256x512/`·`check_vector.py`는 `verification/v0.5/`로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
+> 경로 안내 (v0.3 폴더 기준): v0.1·v0.2 시절 항목이 가리키는 `verification/logs/stage*`, `verification/images/`, `verification/sdxl_ref*` 등은 `verification/v0.1/…`, `verification/v0.2/…`로, v0.3 시절 `verification/logs/v03_*`는 `verification/v0.3/logs/`로, v0.4 시절 `verification/logs/v04_*`는 `verification/v0.4/logs/`로, v0.5 시절 `logs/v05_*`·`sdxl_ref_r256x512/`·`check_vector.py`는 `verification/v0.5/`로, v0.6 시절 `logs/v06_*`·`sdxl_ref_bundled_*`는 `verification/v0.6/`으로 옮겨 두었다. 학습한 LoRA(`loras/*.safetensors`)는 배포하지 않는다.
 
 구성: **1부 최종 설계도**(현재 코드가 무엇을 어떻게 하는가, 1.11~1.20은 빌드·옵션·형식·API·문제 해결·확장까지 운영 레퍼런스) → **2부 시행착오**(그 설계에 이르기까지 겪은 문제와 판단 근거). 이 문서만으로 빌드·사용·검증·문제 해결·수정이 가능하도록 썼다.
 수치는 AMD Radeon 660M(RDNA2, 6 CU, UMA, 전용 1GiB + GTT 최대 11GiB), Mesa 25.0.7 RADV, Vulkan 1.4 기준.
@@ -142,6 +144,8 @@
 | **v0.5** `--grad-check` 256x512 | LoRA 4.745e-7, LoCon(conv 4) 4.326e-7 |
 | **v0.5** tinyunet vs PyTorch 직사각형 (8x16, 16x8 × LoRA/LoCon × CPU/Vulkan) | 8/8 PASS, 기울기 1.4e-6~3.2e-6 |
 | **v0.5** 실제 학습 512x1024 vs 정사각형 704 (500스텝 fp16) | 넘침 0, 0인 모듈 0/560 둘 다. 704x1408 생성(학습에 없던 1:2): LoRA 18장 모두 학습 개체, 복제·늘어짐 없음. 직사각형 vs 정사각형 차이 거의 없음 (원본이 거의 정사각형) (`verification/logs/v05_rect_training.txt`) |
+| **v0.7** 정답·일정 vs diffusers 0.31.0 + Algorithm 1 독립 구현 (`tests/check_vpred_target.py`) | 6/6 PASS (eps, v+zsnr, v, t=999, t=0, 전체 그래프). SDXL eps 학습 v0.6과 LoRA 비트 일치, sd-cli SDXL 그림 v0.6과 픽셀 일치 |
+| **v0.7** Illustrious-XL v2.0 300스텝 / NoobAI-XL V-Pred 300스텝 | Illustrious: 학습 개체 + 장면 따름 (성공). NoobAI: v+zsnr 자동, bf16→f16, 학습 개체 선명하나 과적합 (100/200/300 비교로 정상 곡선). 서버 67/67 (`verification/logs/v07_*`) |
 | **v0.6** 동봉 sd-cli vs 기준 sd-cli (같은 커밋 수정 없는 빌드) | 캐시 정사각형 384·768x512 `.npy` 30개 비트·그림 10장 픽셀 일치. 생성 LoRA 있음·없음 `--rng cpu` 픽셀 일치(반복도). `--check-ref`(동봉판 기준값) 2.315e-4 / 256x512 2.365e-4. `--rng cuda` 거부. 서버 62/62 (`verification/logs/v06_*`) |
 
 **fp16 실패 원인 (기울기 언더플로)**: 손실은 잠재값 원소(1024px에서 4×128×128 = 65,536개) 평균이라 손실 기울기의 시작값이 원소당 약 2·diff/65536 ≈ 1e-5 규모. 이 기울기가 UNet을 거슬러 내려가며 더 작아지고, fp16 행렬곱 입력으로 변환될 때 fp16 최소 정규수(6.1e-5)·최소 비정규수(6e-8) 아래로 떨어져 0이 된다. 출력 쪽 일부 모듈(74/560)만 조금 학습됨. **손실 값으로는 이 실패를 알 수 없다**(손실은 대부분 원래 모델이 결정) → 학습 여부는 LoRA 가중치 크기(`verification/lora_norms.py`)나 생성 이미지로 확인할 것
@@ -190,7 +194,7 @@
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
-| `--model <file>` | `models/sd_xl_base_1.0.safetensors` | SDXL 단일 파일 체크포인트. `model.diffusion_model.*` 키만 읽음 (F16/F32/BF16 헤더 지원, 검증은 F16만). diffusers 폴더 형식은 미지원 |
+| `--model <file>` | `models/sd_xl_base_1.0.safetensors` | SDXL 단일 파일 체크포인트. `model.diffusion_model.*` 키만 읽음 (+ v0.7 표식 키 `v_pred`·`ztsnr`). v0.7: 2D/4D 가중치는 F16/BF16/F32 무엇이든 f16으로, 1D는 f32로 올림 (검증: SDXL 원본·Illustrious v2.0 F16, NoobAI V-Pred BF16). SDXL 구조 파생 체크포인트 가능. diffusers 폴더 형식은 미지원 |
 | `--backend vulkan\|cpu` | `vulkan` | |
 | `--threads N` | 8 | CPU 백엔드 스레드 |
 | `--native <목록>` | 없음 | 쉼표 목록 `norm,gn,geglu,concat,upscale` 또는 `all`. 지정한 연산은 ggml 원래 연산 + 패치의 역전파. 없으면 조합 버전. **학습엔 `all` 권장** (메모리 −30%, 수치 안정) |
@@ -204,6 +208,8 @@
 | `--conv-rank R` (`--conv-dim`) / `--conv-alpha A` | 0 / =conv-rank | v0.2 LoCon. 0이면 끔. k>1 합성곱 38모듈의 rank/alpha |
 | `--seed S` | 42 | 샘플 선택·timestep·노이즈·LoRA 초기화 RNG (mt19937) |
 | `--t-min/--t-max` | 0 / 999 | timestep 균등 샘플 범위 |
+| `--prediction` | auto | **v0.7** `auto`(체크포인트에 `v_pred` 키 → v, 없으면 eps) \| `eps` \| `v`. v면 정답 = `sqrt(ā)·noise − sqrt(1−ā)·x0` (diffusers `get_velocity`) |
+| `--zsnr` | auto | **v0.7** `auto`(`ztsnr` 키가 있거나 v면 켬) \| `on` \| `off`. 켜면 `DiscreteSchedule(true)`: sqrt(ā)를 처음 그대로·마지막 0이 되게 선형 변환 → ā_999 = 0 (t=999에서 x_t = 순수 노이즈, v 정답 = −x0). eps에 켜면 경고 |
 | `--loss-scale S\|dynamic` | 자동 | **v0.3** 손실 스케일링 (1.5). 자동 = fp16 행렬곱이면 `dynamic`, 아니면 `1`. 고정값에서 기울기 NaN/Inf → `기울기에 NaN/Inf (step N, 고정 손실 스케일 ...)` 오류. 시작 로그 `손실 스케일링: dynamic, S=32768 (fp16 행렬곱 켜짐)`, fp16인데 S=1이면 경고 |
 | `--loss-scale-init S` / `--loss-scale-window N` | 32768 / 200 | **v0.3** dynamic 시작값 / S×2까지 연속 정상 스텝 수 |
 | `--save-every N` | 0 | N스텝마다 `<out>_s<step>.safetensors`. 최종본은 `<out>` |
@@ -266,6 +272,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 - **실행**: worker 스레드 300ms 주기. 실행 중 없고 일시정지 아니면 첫 queued 시작. 인자는 **시작 직전에** `build_args`로 만든다(앞 작업이 만들 파일을 뒤 작업이 쓸 수 있게) → 인자 오류(경로 없음, 크기 64배수 아님 등)는 그 작업을 failed + error로. fork 후 자식: `setpgid(0,0)`(작업 = 프로세스 그룹), 로그 `jobs/<id>/log.txt`에 stdout/stderr, fd 3~1023 닫기(서버 소켓이 자식에 남아 재시작 시 포트를 쥐는 일 방지), `chdir(root)`, env(fp16:false → `GGML_VK_DISABLE_F16=1`, guard → `GUARD_LIMIT_MIB`), `execvp`. guard 켜짐이면 앞에 `bash tools/guard.sh jobs/<id>/mem.log`
 - **중지**: cancel = 그룹에 SIGTERM, 10초 지나도 안 끝나면 SIGKILL. kill = 그룹에 즉시 SIGKILL. 리더가 끝나면 그룹에 SIGKILL 한 번 더(남은 손자 정리). 실측(실제 학습, 660M): kill 후 0.5초 안에 그룹(guard bash, sdxl_lora, sleep) 전부 사라지고 GTT 4773 → 13 MiB. GPU에 이미 넘어간 작업이 있으면 몇 초 걸릴 수 있음(5.3초 관측)
 - **재시작**: queue.json의 running 작업 pid(=그룹)가 살아 있으면 SIGTERM → 최대 3초 → SIGKILL 후 interrupted. 이전 서버가 비정상 종료된 상태에서 남은 학습이 GPU를 쥔 채 새 작업이 시작되면 메모리가 넘치므로 필수
+- **v0.7 작업별 바탕 모델**: `job_model(p)` = `model` 키(root 안 경로) 또는 서버 `--model`. `<root>/models/` 바로 아래 `.safetensors`는 심볼릭 링크라도 허용(`model_in_models_dir`: 정규화한 경로의 부모가 정확히 root/models, 하위 폴더·`..` 불가; 큰 모델을 다른 곳에 두고 링크하는 배치. 서버 `--model`과 같은 신뢰). 그 밖의 경로는 기존처럼 root 안(링크 해석 후)만. 목록 `models`는 링크여도 `models/<이름>` 캐시(`write_cache_script`의 텍스트 인코더), 학습(`--model`), 생성(`-m`) 모두. 학습 `prediction`(auto/eps/v)·`zsnr`(auto/on/off) → `--prediction`/`--zsnr`, 생성 `prediction`(eps/v) → sd-cli `--prediction` (sd-cli는 `v_pred` 표식 자동이라 표식 없는 모델용). 잘못된 값은 작업 시작 때 실패. `/api/list`에 `models` = `<root>/models/*.safetensors`(이름에 vae 들어간 것 제외)
 - **작업 종류별 인자**: train = v0.3 `/api/train`과 같은 키 → `sdxl_lora --train …`(out 기본 `out/<name 또는 data 폴더 이름>.safetensors`, `--model`은 항상 명시). generate = `sd-cli -m <model> --vae <vae> -p <prompt + <lora:stem:w>> -W -H --steps --cfg-scale --seed -o jobs/<id>/image.png [-n] [--lora-model-dir <lora 폴더>] <sd-args>`. prompt 안의 `<lora:`는 거부(LoRA는 lora 항목으로만, root 밖 LoRA 로딩 방지). cache = **서버가 DGL 스크립트를 직접 씀**(`write_cache_script`, tools/make_cache.py를 C++로 옮긴 것. v0.5: `width`/`height` 키(없거나 0이면 `size`), 크기 계산·기본 폴더는 `cache_dims`/`cache_default_dst` 한 곳 = `cache/<폴더>_<W>`(정사각형, v0.4와 같음) 또는 `_<W>x<H>`, `vae_backend` = `cpu`|`vulkan`|그 밖 자동(512×512 픽셀 초과면 CPU)) 후 `sd-cli -M dgl --script <dst>/cache.dgl -t N`. 파이썬 불필요
   - 이식 일치 검증(2026-11-28, 강아지 5장 512px, -t 10): DGL 본문 동일(주석 1줄·경로 표기 제외), captions 동일, `.latent/.crossattn/.vector.npy` 15개 **비트 일치**, `.check.png` 픽셀 일치(파일 차이는 sd.cpp가 PNG iTXt에 넣는 스크립트 전문의 주석 1줄뿐). 캡션 JSON 문자열은 `dump(-1,' ',true)`(ensure_ascii, 파이썬 json.dumps와 같게). 비ASCII 파일 이름은 `_`로 바뀌므로 겹치면 `_2`… 붙임(파이썬판은 유니코드 isalnum이라 이름이 다를 수 있음)
 - **진행률**: 로그 끝 64KB를 \n·\r로 나눠 역순 탐색. train = `^step N t= loss ema S.SSs`, generate = `N/M - X.XXs/it`(sd-cli 진행 막대, `it/s`면 역수). eta = sec_per_step × 남은 스텝
@@ -274,7 +281,7 @@ step    1  t=558  loss 0.03884  ema 0.03884  57.53s (fwd 15.73 bwd 41.73)  buf 2
 - **인증**: pre-routing 핸들러에서 `/api`, `/api/…`, `/files/…`만 검사 (v0.4 초판은 `/` 외 전부였음). 토큰 출처 3가지(Bearer 헤더, `sdxl_token` 쿠키, `?token=`), 같은 길이일 때 XOR 누적 비교. `--token auto` = `/dev/urandom` 20바이트 → 32자(헷갈리는 l,o,0,1 뺀 32진). 웹: 401이면 전체 화면 토큰 입력(`#gate`) → 쿠키 설정 후 새로고침, `?token=`은 쿠키로 옮기고 주소창에서 지움
 - **경로 제한**: `resolve_in_root` = weakly_canonical 후 root 기준 상대 경로가 `..`로 시작하면 거부(심볼릭 링크는 따라간 실제 위치 기준 → root 밖을 가리키는 링크 경로는 거부됨. 설정 경로 `--model`/`--vae`는 예외로 root 밖 가능)
 - v0.3 호환: `/api/train` = train 작업 추가(이제 409 없음), `/api/status` = 실행 중(없으면 마지막 시작) 작업을 옛 형식(state, step, steps, loss, ema, sec_per_step, eta_sec, log_tail 20줄, queued 수)으로, `/api/stop` = 실행 중 cancel, `/api/log`
-- 시험: `tests/test_server.py`(가짜 학습기·가짜 sd-cli로 61항목(v0.4 56 + v0.5 직사각형·VAE 자동 5): 차례 실행, 순서, 일시정지, 취소/SIGTERM 무시→10초 SIGKILL/즉시 kill과 손자 정리, 재시작 복원과 잔여 프로세스 정리, 경로 거부, 선택 삭제와 원본 보존, 호환 API, 토큰, `--ui off`·`--ui <폴더>`·CORS·잘못된 옵션). GPU 불필요
+- 시험: `tests/test_server.py`(가짜 학습기·가짜 sd-cli로 69항목(v0.4 56 + v0.5 직사각형·VAE 자동 5 + v0.6 sd-cli 자동 탐지 1 + v0.7 작업별 모델·예측·링크 체크포인트 7): 차례 실행, 순서, 일시정지, 취소/SIGTERM 무시→10초 SIGKILL/즉시 kill과 손자 정리, 재시작 복원과 잔여 프로세스 정리, 경로 거부, 선택 삭제와 원본 보존, 호환 API, 토큰, `--ui off`·`--ui <폴더>`·CORS·잘못된 옵션). GPU 불필요
 
 ## 1.16 도구 레퍼런스
 | 도구 | 사용 / 옵션 |
@@ -331,6 +338,8 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/x256 --grad-check --native a
 ## 1.18 문제 해결
 | 증상 | 원인 | 해결 |
 |---|---|---|
+| 파생 체크포인트 LoRA가 효과 약함/엉뚱함 (v0.7) | 캐시를 다른 모델(예: SDXL 원본)의 텍스트 인코더로 만듦, 또는 eps/v가 다른 모델에 건 LoRA | 캐시·학습·생성 모두 같은 `--model`/`model`. v-pred LoRA는 v 모델에만 |
+| v-pred 모델 학습 결과가 이상함 (v0.7) | 표식(`v_pred`) 없는 v 모델을 auto로 학습 → eps로 학습됨 | `--prediction v` (+ 그 모델이 zsnr로 학습됐으면 `--zsnr on`). 시작 로그의 "예측 방식" 줄 확인 |
 | `cuda RNG (Philox) is not included in this SDXL-only sd-cli build` (v0.6) | 동봉 sd-cli에 `--rng cuda` / DGL `make_rng("cuda")` | `--rng cpu`(기본값) 또는 `make_rng("cpu", …)`. cuda RNG 그림 재현이 꼭 필요하면 원본 sd.cpp를 `--sd-cli`로 |
 | `… tokenizer data is not included in this SDXL-only sd-cli build` (v0.6) | 동봉 sd-cli로 SDXL 아닌 모델(T5·Qwen·Gemma 등을 쓰는 것) | 원본 stable-diffusion.cpp 사용 |
 | `백엔드 초기화 실패: vulkan` | Vulkan 장치 없음/권한 | `vulkaninfo --summary`, `/dev/dri/renderD*` 권한, 드라이버 설치 |
@@ -475,4 +484,14 @@ sd.cpp 내부(DGL/runner)에 학습을 넣는 대신 독립 학습기. 축소판
 - 실제로 쓰는 파일 판별: 컴파일러 의존 파일(.d) 기준으로는 `src/core/vulkan`(셰이더 내장)·`src/api/templates`(DGL 템플릿 내장)이 "미사용"으로 잡힘 → CMake가 빌드 중에 읽어 넣는 것이라 의존 기록에 안 나옴. 확실히 안 쓰는 CUDA·Metal만 뺌
 - 생성 비교 함정: 첫 대조에서 PSNR 26~28dB 차이 → 반복 실행·LoRA 없음으로 가르니 **기준 sd-cli 첫 실행만** 다름(기준 2회차 = 동봉판, 동봉판 반복 일치). v0.4의 "sd-cli at_runtime 실행 간 차이"와 같은 현상. 한 번의 비교로 결론 내리지 말 것
 - 도구 변경: 캐시 DGL `make_rng("cpu")`(posterior mode라 결과 그대로 — 비트 일치 확인), 서버 생성·eval_prompt `--rng cpu` 고정(원본 sd-cli를 지정해도 같은 그림), `ref_unet.dgl` `cpu`(기준값 x가 v0.5 이전 데이터와 달라짐, 비교는 유효: 2.315e-4), 서버·make_cache·eval이 동봉 sd-cli 자동 탐지(서버: 실행 파일 옆 → `../build-sdcli/bin/`)
+- GitHub 업로드 뒤 대조에서 sd.cpp 사본 33개 파일이 줄바꿈만 다름: 원본 sd.cpp가 CRLF로 저장한 파일(Oniguruma·utf8proc 등)을 사용자 PC의 Git(Windows, `core.autocrlf`)이 LF로 바꿔 커밋. 내용은 같음(CR 빼고 비교 0개 차이) → 사본 폴더에 `.gitattributes`(`* -text`) 추가하고 `git add --renormalize`로 바로잡음. **사본(서드파티) 폴더엔 줄바꿈 변환 금지 설정을 둘 것**
 - 학습기용 패치 ggml과 sd-cli용 원본 ggml을 한 CMake 프로젝트에 넣을 수 없음(타깃 이름 `ggml` 충돌) → `tools/build_sd_cli.sh`로 별도 빌드, `.gitignore`에 `/build-sdcli/`, `/ggml-sdcpp/`
+
+## 2.17 v0.7: SDXL 파생 체크포인트 + v-prediction + zero terminal SNR
+- 사용자 흐름 (2026-11-29): Civitai 동향 확인(생성량 1위 Illustrious 하루 170만, Pony 37만 — 둘 다 SDXL 구조) → "SDXL 파생 모델 기반으로 v-pred까지 지원" → zero-SNR 개념 질문 후 "zero-SNR은 v-pred 문제가 있건 없건 진행". 범위 합의: SDXL 구조 파생만 (SD3·Flux 등 다른 구조는 안 함)
+- 라이선스 조사 (HF 모델 카드 원문): Illustrious v1.0 SDXL 라이선스 / v2.0 CreativeML OpenRAIL-M, NoobAI-XL(eps·V-Pred) = FAIPL-1.0-SD **+ 추가 조건**(상업 금지: 모델·파생·**생성물**, LoRA 등 파생물 공개 의무, 프롬프트·워크플로 공유). 처음엔 FAIPL 본문만 보고 "생성물은 자유"라고 했다가 추가 조건을 읽고 정정. 공개 v-pred SDXL은 사실상 전부 NoobAI 계열 → 시험 방침 B(사용자 동의): NoobAI로 로컬 시험, 그 LoRA·그림은 저장소 미포함, 문서 그림은 Illustrious v2.0만. 사용자 판단: "사업할 생각 없고 MIT로 배포, NoobAI 안 쓰는 사람은 무관" → 맞음(의무는 가중치 사용자에게), README에 경고
+- 구현 포인트: 손실 그래프는 `out − in_noise`라 정답을 CPU에서 바꿔 넣으면 끝 (eps면 난수 순서·값이 그대로 → v0.6과 비트 일치 확인). 로더는 원래 2D/4D를 파일 타입 그대로 올렸는데 NoobAI UNet이 bf16 → 2D/4D는 항상 f16, `st_upload`가 F16/BF16/F32 → F16/F32 변환 (NoobAI 최대 |w| 2.344, f16 넘침 0, 비정규 0.158%)
+- sd.cpp는 `v_pred` 표식으로 v-pred 자동이지만 zero-SNR은 없음(79dc7ca와 오늘 최신 3d0df00 모두) → `DenoisingParameterization` 생성자(SDXL 일정 계산/파일 alphas_cumprod 읽기 직후)에 ztsnr 표식이면 Algorithm 1 + 마지막 ā = 4.8973451890853435e-08(ComfyUI와 같음, sigma_max ≈ 4500). 모든 스케줄러가 `sigma_max()`를 표 마지막에서 읽어 한 곳으로 충분. `String2TensorStorage`는 `OrderedMap`이지만 `count()` 있음
+- 검증 설계: diffusers `DDPMScheduler(trained_betas=…, rescale_betas_zero_snr)`·`add_noise`·`get_velocity` + numpy로 쓴 Algorithm 1 세 갈래 대조. 함정: diffusers는 일정을 float32로 저장(허용 1e-6), x_t에서 노이즈를 역산하면 t=0에서 오차 34배 → 학습기가 원래 노이즈를 `noise.npy`로 내보냄
+- 결과 해석: Illustrious는 장면까지 따르는 성공. NoobAI V-Pred는 300스텝에서 학습 사진 배경으로 과적합, 100스텝은 장면 따름·일반 개 → 정상 곡선이고 NoobAI가 더 빨리 과적합(150~200 권장). zero-SNR 켬/끔은 둘 다 정상 그림, 첫 sigma 변화로 구도가 바뀔 수 있음, 뚜렷한 화질 차이를 보이는 장면은 못 찾음. "pure black/white background" 프롬프트는 켬·끔 모두 단색 붕괴(프롬프트 문제)
+- 실수: 다운로드 대기를 `until ! pgrep -f "aria2c.*Illustrious"`로 → 대기 명령 자신의 명령줄에 그 문자열이 있어 무한 대기 (v0.6 때 `pkill -f`로 셸을 죽인 것과 같은 계열). 상태는 파일로 확인할 것

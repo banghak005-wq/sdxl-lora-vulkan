@@ -1,6 +1,6 @@
 [English](README.md) | **한국어**
 
-# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.6
+# SDXL LoRA 학습 on Vulkan (ROCm/CUDA 없이) — v0.7
 
 **SDXL LoRA training with plain Vulkan (no ROCm, no CUDA), tested on an AMD Radeon 660M iGPU (6 CU, shared memory).**
 
@@ -9,7 +9,9 @@ SDXL LoRA를 학습한다. 결과 LoRA는 kohya 형식 safetensors라 stable-dif
 
 > 이 저장소의 코드와 문서는 Claude 에이전트(Anthropic)가 작성했고, 사람은 목표 설정·방향 결정·결과 판단을 맡았다. 설계 과정과 시행착오는 [for_ai.md](for_ai.md)에 그대로 남아 있다.
 
-**v0.6 새 기능: `sd-cli` 동봉** — 릴리스 묶음과 저장소에 stable-diffusion.cpp `sd-cli`의 SDXL 전용 빌드(검증한 커밋 `79dc7ca`)를 넣었다. 그래서 **사진 → 캐시 → 학습 → 그림 생성이 이 묶음 하나로 된다**: Vulkan 드라이버 말고는 따로 빌드하거나 설치할 것이 없다. 서버, `make_cache.py`, `eval_prompt.sh`가 자동으로 찾는다 (`--sd-cli`는 이제 선택). 수정 없는 원본 빌드와 대조해서 학습 캐시는 비트 일치, 생성 그림은 픽셀 일치(`--rng cpu`)를 확인했다. 묶음 전체를 허용적 라이선스(MIT/BSD/Apache-2.0)로 유지하려고, 다른 모델의 토크나이저 데이터와 `cuda`(Philox) 난수 생성기는 뺐다. Philox는 원본이 AGPL-3.0 코드에서 이식했다고 적어 둔 코드다. **그 결과 기본 난수가 `cpu`라서, 같은 seed라도 v0.5나 원본 sd-cli 기본값과는 다른 그림이 나온다** (품질과 "같은 seed → 같은 그림"은 그대로). 자세히: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+**v0.7 새 기능: SDXL 파생 모델, v-prediction, zero terminal SNR** — SDXL 원본 대신 **Illustrious**, **NoobAI** 같은 SDXL 구조의 파생 체크포인트로 LoRA를 학습한다: `--model`로 체크포인트를 주고, 캐시도 같은 체크포인트로 만든다(파생 모델은 텍스트 인코더도 다시 학습돼 있음). bf16·f32 체크포인트는 읽을 때 f16으로 바꾼다. **v-prediction** 체크포인트(예: NoobAI-XL V-Pred)는 `v_pred` 표식으로 자동 판별해 v 정답으로 학습하고, **zero terminal SNR**(`ztsnr` 표식)이면 보정된 노이즈 일정을 쓴다. 학습기와 동봉 `sd-cli` 둘 다 해당한다(원본 stable-diffusion.cpp에는 zero terminal SNR이 없음). `--prediction eps|v`, `--zsnr on|off`로 직접 지정할 수 있다. 서버는 작업마다 바탕 모델을 고를 수 있다. SDXL 원본 학습은 v0.6과 비트 단위로 같다. **쓰는 체크포인트의 라이선스를 꼭 확인할 것**: 일부 파생 모델은 상업 이용을 금지하고, 그 모델로 학습한 LoRA의 공개를 요구한다(아래 "v0.7 결과").
+
+v0.6 기능: **`sd-cli` 동봉** — 릴리스 묶음과 저장소에 stable-diffusion.cpp `sd-cli`의 SDXL 전용 빌드(검증한 커밋 `79dc7ca`)를 넣었다. 그래서 **사진 → 캐시 → 학습 → 그림 생성이 이 묶음 하나로 된다**: Vulkan 드라이버 말고는 따로 빌드하거나 설치할 것이 없다. 서버, `make_cache.py`, `eval_prompt.sh`가 자동으로 찾는다 (`--sd-cli`는 이제 선택). 수정 없는 원본 빌드와 대조해서 학습 캐시는 비트 일치, 생성 그림은 픽셀 일치(`--rng cpu`)를 확인했다. 묶음 전체를 허용적 라이선스(MIT/BSD/Apache-2.0)로 유지하려고, 다른 모델의 토크나이저 데이터와 `cuda`(Philox) 난수 생성기는 뺐다. Philox는 원본이 AGPL-3.0 코드에서 이식했다고 적어 둔 코드다. **그 결과 기본 난수가 `cpu`라서, 같은 seed라도 v0.5나 원본 sd-cli 기본값과는 다른 그림이 나온다** (품질과 "같은 seed → 같은 그림"은 그대로). 자세히: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 v0.5 기능: **직사각형(비율) 학습** — 가운데를 정사각형으로 자르는 대신 512×1024, 768×512 같은 직사각형 한 가지 크기로 학습한다: `tools/make_cache.py --width W --height H` 또는 서버 캐시 화면의 너비·높이 칸. 학습기는 원래 너비·높이를 따로 다뤘고, v0.5는 사진을 목표 비율로 잘라 SDXL 크기 조건에 실제 너비·높이를 넣는다. 직사각형 입력에서 stable-diffusion.cpp·PyTorch와 맞는지 검증했다 (아래 "v0.5 결과"). 정사각형 캐시는 v0.4와 비트 단위로 같다.
 
@@ -23,12 +25,24 @@ v0.2 기능: **합성곱 LoRA (LoCon)** — `--conv-rank N`으로 ResBlock·다�
 옵션을 안 주면 v0.1과 똑같이 동작한다 (같은 seed에서 학습 손실이 비트 단위로 같음을 확인).
 그 밖의 변경: `tools/guard.sh`(메모리 감시)가 LXC 안에서 멀쩡한 작업을 종료시키던 측정 오류 수정 (아래 5절).
 
+## v0.7 결과: SDXL 파생 모델 학습, v-prediction
+같은 강아지 사진 5장, 512px, 300스텝, fp16. 캐시는 각 체크포인트 자신의 텍스트 인코더로 만들었다.
+
+| [Illustrious-XL v2.0](https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0) (eps). 왼쪽: LoRA 없음, 오른쪽: Illustrious로 학습한 LoRA. 행: 해변 / 눈 숲 / 소파 (768px, seed 42) |
+|---|
+| ![](docs/images/illu_v07_base_vs_lora.png) |
+
+- **Illustrious (eps 파생 모델): 된다.** 애니메이션 쪽 모델이라 LoRA 없이는 다른 개를 그리고, LoRA를 걸면 학습한 코기가 나오고 프롬프트 장면도 따른다. 스텝당 7.8초, 넘침 0, 560모듈 모두 학습
+- **NoobAI-XL V-Pred (v-prediction + zero terminal SNR): 제대로 학습된다.** 체크포인트에서 자동 판별되고 bf16 가중치는 f16으로 바뀐다. 학습한 코기가 선명하게 나오지만 300스텝에선 학습 사진의 주황 배경으로 과적합한다. 100·200·300스텝 중간 LoRA로 보면 정상적인 진행이다(장면 따름 → 대상 학습 → 과적합). NoobAI는 Illustrious보다 빨리 과적합하니 스텝을 줄일 것(이 데이터면 150~200스텝). **NoobAI로 만든 그림과 LoRA는 이 저장소에 넣지 않았다.** 라이선스가 상업 이용(생성물 포함)을 금지하고, 그 모델로 학습한 LoRA의 공개를 요구하기 때문
+- **정확성**: 노이즈 일정(zero terminal SNR 유무), 노이즈 섞인 입력, 학습 정답(eps 또는 v)이 diffusers `DDPMScheduler`(`rescale_betas_zero_snr`, `add_noise`, `get_velocity`)와 논문 알고리즘 독립 구현에 맞는다(6/6, `tests/check_vpred_target.py`). SDXL 원본 학습과 동봉 `sd-cli`의 SDXL 원본 그림은 v0.6과 비트·픽셀 단위로 같다
+- **`sd-cli`의 zero terminal SNR**: NoobAI V-Pred에서 동봉 `sd-cli`가 이제 보정된 일정을 쓴다(첫 sigma ≈ 4500, 원래 14.6. ComfyUI와 같은 방식). 켠 그림과 끈 그림이 이번 비교에선 둘 다 괜찮았고, 차이가 크게 드러나는 프롬프트는 찾지 못했다. 상세: [`verification/`](verification/README.md)
+
 ## v0.6 결과: 동봉 sd-cli가 같은 결과를 냄
 동봉 `sd-cli`를 이 저장소에서 새로 빌드(`tools/build_sd_cli.sh`)해서, 지금까지 모든 검증에 쓴 같은 커밋의 수정 없는 원본 빌드와 비교했다:
 - 학습 캐시 (정사각형 384, 768×512): **비트 일치** (`.npy` 30개), 미리보기 그림 픽셀 일치
 - LoRA 있음·없음 SDXL 생성: `--rng cpu`(동봉판 기본값)에서 **픽셀 일치**, 반복 실행도 일치
 - 동봉 sd-cli로 만든 기준값으로 UNet 출력 vs stable-diffusion.cpp: 2.3e-4 (정사각형), 2.4e-4 (256×512), 전과 같음
-- `--rng cuda`는 이유를 알려 주는 오류로 거부. 서버 시험 62/62 (추가: 서버 옆의 `sd-cli`를 찾음). 상세: [`verification/`](verification/README.md)
+- `--rng cuda`는 이유를 알려 주는 오류로 거부. 서버 시험 62/62 (추가: 서버 옆의 `sd-cli`를 찾음). 상세: [`verification/`](verification/v0.6/README.md)
 
 ## v0.5 결과: 직사각형 학습 (1:2 세로)
 같은 강아지 사진 5장, 같은 설정(500스텝, fp16, seed 42)으로 **512×1024**(사진 가운데를 1:2로 자름) LoRA와, 비교용으로 픽셀 수가 거의 같은 정사각형 **704×704** LoRA를 학습했다. 생성은 학습에 없던 1:2 세로 **704×1408**(약 100만 픽셀)에서 같은 프롬프트·seed로.
@@ -275,7 +289,9 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog1024 --ckpt --native all 
 | `--save-every N` | 중간 저장 `<out>_s<스텝>.safetensors` |
 | `--resume <lora>` | 이어서 학습 (`--lr 0`이면 고정 seed 손실 평가) |
 | `--t-min/--t-max` | timestep 범위 (기본 0..999) |
-| `--model <ckpt>` | SDXL 체크포인트 (기본 `models/sd_xl_base_1.0.safetensors`) |
+| `--model <ckpt>` | SDXL 체크포인트 (기본 `models/sd_xl_base_1.0.safetensors`). **v0.7**: SDXL 구조 파생 모델 아무거나(Illustrious, NoobAI 등), bf16·f32 가중치는 f16으로 바꿔 올림. 캐시도 같은 체크포인트로 만들 것 |
+| `--prediction auto\|eps\|v` | **v0.7** 학습 정답. `auto`(기본): 체크포인트에 `v_pred` 표식이 있으면 `v`, 아니면 `eps` |
+| `--zsnr auto\|on\|off` | **v0.7** zero terminal SNR 노이즈 일정 (Lin 외 2023). `auto`(기본): `ztsnr` 표식이 있거나 예측이 `v`면 켬 |
 | `--backend vulkan\|cpu` | 기본 vulkan |
 
 - `GGML_VK_DISABLE_F16=1`: 행렬곱을 f32로 (v0.2까지는 필수). **v0.3**: 없으면 fp16 행렬곱 + 손실 스케일링(자동)으로 학습한다. 로그 각 스텝 끝의 `S=`가 현재 손실 스케일, 넘침이 나면 `overflow step N: ...` 줄이 찍힌다. 끝에 `손실 스케일: 마지막 S=.., 건너뛴 스텝 ..` 요약
@@ -283,6 +299,7 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog1024 --ckpt --native all 
 - 출력 LoRA는 kohya 형식 (`lora_unet_<블록>_attn1_to_q.lora_down.weight` / `.lora_up.weight` / `.alpha`)
   - LoCon 모듈: `lora_unet_input_blocks_1_0_in_layers_2.lora_down.weight` `[rank, in, 3, 3]`, `.lora_up.weight` `[out, rank, 1, 1]`, 메타데이터 `ss_network_args = {"conv_dim", "conv_alpha"}`. stable-diffusion.cpp가 1878/1878 텐서 인식 (검증)
   - `--resume`은 파일과 `--rank/--alpha/--conv-rank/--conv-alpha`가 같아야 함
+  - **v0.7**: v-prediction LoRA는 메타데이터에 `ss_v_parameterization`, zero terminal SNR이면 `ss_zero_terminal_snr`도 들어간다(kohya sd-scripts와 같은 키). LoRA는 학습한 종류의 체크포인트(eps/v, 같은 파생 계열)에서만 제대로 동작한다
 
 ### 3. 작업 큐 웹서버 (v0.4)
 캐시 만들기, 학습, 이미지 생성을 **큐에 여러 개 넣어 두면 한 번에 하나씩 차례로** 실행하는 웹서버. 넣어 두고 다른 일을 하다가 돌아와서 결과를 보면 된다.
@@ -336,12 +353,12 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```
 | 엔드포인트 | 내용 |
 |---|---|
-| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0이면 `size`, 기본 `dst`는 `cache/<폴더>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (기본: 자동, 512×512 픽셀 넘으면 CPU)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`·`height` 1024 (64의 배수), `steps` 20, `cfg` 7, `seed` 42). 경로 존재는 **작업이 시작될 때** 검사 → 앞 작업이 만들 캐시·LoRA를 뒤 작업이 써도 된다 |
+| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0이면 `size`, 기본 `dst`는 `cache/<폴더>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (기본: 자동, 512×512 픽셀 넘으면 CPU), **v0.7** `model` (텍스트 인코더를 쓸 바탕 체크포인트. `<root>/models/` 바로 아래 `.safetensors`는 다른 곳 파일로의 심볼릭 링크여도 됨)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`, **v0.7** `prediction` auto/eps/v, `zsnr` auto/on/off) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`·`height` 1024 (64의 배수), `steps` 20, `cfg` 7, `seed` 42, **v0.7** `model`, `prediction` (sd-cli가 v-prediction을 스스로 판별하므로 표식 없는 체크포인트에만)). 경로 존재는 **작업이 시작될 때** 검사 → 앞 작업이 만들 캐시·LoRA를 뒤 작업이 써도 된다 |
 | `GET /api/jobs`, `GET /api/jobs/<id>`, `GET /api/jobs/<id>/log` | 목록, 상세(로그 끝 60줄, 결과 파일), 전체 로그 |
 | `POST /api/jobs/<id>/cancel`, `/kill`, `/move` (`{"dir":"up"/"down"/"top"}`), `/remove` (`{"delete_files":bool}`) | 취소, 강제 종료, 대기 순서 바꾸기, 끝난 작업 지우기 |
 | `POST /api/jobs/remove-many` | `{"ids":[…], "delete_files":bool}`. 대기·실행 중인 작업은 건너뜀. 파일 삭제는 **그 작업이 만든 파일만** (LoRA와 `_s<스텝>` 중간 저장본, 생성 그림·로그, 캐시의 `.npy`·`.check.png`·`cache.dgl`·`captions.txt`). 원본 사진은 지우지 않음 |
 | `POST /api/queue/cancel-all` (`{"running":true,"force":true}` 선택), `/pause`, `/resume` | 대기 전부 취소, 큐 일시정지/재개 |
-| `GET /api/config`, `GET /api/list` | 서버 설정, 폼에서 고를 LoRA·캐시·이미지 폴더 목록 |
+| `GET /api/config`, `GET /api/list` | 서버 설정, 폼에서 고를 LoRA·캐시·이미지 폴더, (v0.7) `<root>/models`의 바탕 체크포인트 목록 |
 | `GET /files/<경로>` | `--root` 안의 파일 받기 |
 | v0.3 호환: `POST /api/train`, `GET /api/status`, `POST /api/stop`, `GET /api/log` | `/api/train`은 이제 거절(409) 대신 큐에 넣는다 |
 
@@ -362,14 +379,17 @@ python3 tools/gallery.py out/eval     # 같은 프롬프트를 나란히 놓은 
 | `sdxl_lora --train <폴더> --grad-check` | 체크포인팅 기울기 = 전체 그래프 기울기 확인 (2번째 스텝에서 비교) |
 | `sdxl_lora --mem-plan <잠재값 한 변 \| WxH> [--ckpt] [--native all]` | GPU 없이 학습 그래프 메모리 계산 (64 = 512px, 128 = 1024px, **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | N번째 스텝에서 처음 비유한 값이 나오는 노드 찾기 (체크포인팅 없는 모드). **v0.3**: 역전파 노드까지 검사 |
-| `python3 tests/test_server.py build/sdxl_lora_server` | 작업 큐 서버 시험 **62항목** (v0.4 56항목 + v0.5 직사각형 캐시·VAE 자동 선택 + v0.6 동봉 sd-cli 자동 탐지) (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
+| `python3 tests/check_vpred_target.py <덤프 폴더>` | **v0.7** 학습기의 노이즈 일정·노이즈 섞인 입력·정답(eps/v, zero terminal SNR)을 diffusers와 비교 (`diffusers`, `torch` 필요). 덤프는 `SDXL_DUMP_TARGET=<폴더> sdxl_lora --train ... --steps 1` |
+| `python3 tests/test_server.py build/sdxl_lora_server` | 작업 큐 서버 시험 **69항목** (v0.4 56항목 + v0.5 직사각형 캐시·VAE 자동 선택 + v0.6 동봉 sd-cli 자동 탐지 + v0.7 작업별 모델·예측 방식·`models/` 링크 체크포인트) (가짜 학습기·sd-cli로, GPU 불필요): 차례 실행, 순서 바꾸기, 취소·강제 종료와 자식 프로세스 정리, 재시작 복원, 경로 제한, 선택 삭제와 원본 보존, 토큰, 화면 끄기·직접 만든 프론트·CORS |
 | `tools/guard.sh <로그> <명령>` | iGPU용 메모리 감시: GTT + 시스템 used 합이 `GUARD_LIMIT_MIB`를 넘으면 명령 종료. **v0.2**: LXC 컨테이너 안에서는 used를 `free -m` 대신 cgroup `memory.stat`(anon+kernel+shmem)에서 읽음 (호스트 직접 실행은 그대로 `free`) — LXC(lxcfs)의 `free`는 GPU로 모델을 올리는 순간 수 GiB 거짓으로 튀어 멀쩡한 작업을 종료시켰음 (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## 알려진 제한 (v0.6)
+## 알려진 제한 (v0.7)
 - 배치 1, 학습 한 번에 해상도 하나 (정사각형 또는 v0.5부터 직사각형 하나. 여러 비율을 섞는 비율 버킷 없음), UNet LoRA만 (텍스트 인코더 LoRA 없음). 트랜스포머 안의 proj_in/out·ff Linear는 대상 아님 (kohya 기본값은 포함)
 - 모듈별 rank/alpha는 두 묶음(어텐션·1x1·Linear / 3x3 합성곱)만. kohya `block_dims` 같은 블록별 rank 없음
 - fp16 행렬곱 학습(v0.3)은 1024px 어텐션 LoRA 200스텝, 256px LoCon 40스텝으로 검증. 가중치·활성값 저장은 그대로(가중치 f16, 활성값 f32)라 메모리는 f32 학습과 같다 — 빨라질 뿐 메모리는 안 줄어듦
-- v0.5 학습(512×1024, 704²)에서 시작 약 90초 뒤 스텝 시간이 약 1.4배로 늘어나는 현상 (재현됨, 컨테이너에서 보이는 GPU 클럭·온도로는 설명 안 됨, 원인 미확정). 이전: 1024px 장시간 학습에서 약 15% 증가
+- v0.5 학습(512×1024, 704²)에서 시작 약 90초 뒤 스텝 시간이 약 1.4배로 늘어난 현상 (재현됨, 컨테이너에서 보이는 GPU 클럭·온도로는 설명 안 됨, 원인 미확정). v0.7의 512px 학습들은 300스텝 내내 7.5~7.8초였음. 이전: 1024px 장시간 학습에서 약 15% 증가
+- **v0.7**: 파생 모델은 SDXL 구조여야 한다 (SD 1.5, SD3, Flux 등은 미지원). Illustrious-XL v2.0(eps)과 NoobAI-XL V-Pred 1.0(v-prediction + zero terminal SNR)으로 512px 300스텝까지 검증. v-prediction 모델로 학습한 LoRA는 eps 모델에서 안 되고 반대도 마찬가지
+- **v0.7**: 파생 체크포인트의 라이선스는 제각각이고 SDXL보다 엄격한 것도 있다 (NoobAI: 생성물 포함 상업 이용 금지, 그 모델로 학습한 LoRA 공개 의무). 이 프로젝트 코드는 MIT지만, 어떤 체크포인트로 학습·생성한 결과물은 그 체크포인트의 라이선스를 따른다
 - 동봉 `sd-cli`는 SDXL 전용(다른 모델 토크나이저 데이터 제거)이고 `cuda`(Philox) 난수가 없다: 그림은 `--rng cpu`로 만들므로, `cuda` 난수로 만든 그림(v0.5 이전, 원본 sd-cli 기본값, NVIDIA의 AUTOMATIC1111)을 seed로 재현할 수 없다. 필요하면 원본 stable-diffusion.cpp를 `--sd-cli`로 지정
 - 서버는 한 번에 작업 하나 (GPU 메모리). 배치 생성은 작업 여러 개로(웹의 "장 수"가 seed를 1씩 늘려 여러 작업을 넣음). 사용자 계정 구분 없음(토큰 하나)
 - 검증한 GPU는 Radeon 660M (RADV) 하나

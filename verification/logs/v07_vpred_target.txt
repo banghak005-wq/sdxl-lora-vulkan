@@ -1,0 +1,57 @@
+### eps_auto: 예측 방식: eps, 노이즈 일정: SDXL 기본 (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=929, ā=0.0103997, 예측=eps, zero terminal SNR=False, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.978e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.851e-07 (허용 1e-06)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 2.091e-07 (허용 7.33055e-06)
+PASS 정답(target) 학습기 vs diffusers noise: 최대 |차| 0.000e+00 (허용 2e-06)
+결과: PASS
+### v_zsnr: 예측 방식: v-prediction, 노이즈 일정: zero terminal SNR (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=929, ā=0.00130936, 예측=v, zero terminal SNR=True, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.968e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.490e-07 (허용 1e-06)
+PASS zero terminal SNR: ā[999] = 0: 최대 |차| 0.000e+00 (허용 1e-12)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 1.455e-07 (허용 7.30705e-06)
+PASS 정답(target) 학습기 vs diffusers get_velocity: 최대 |차| 4.442e-08 (허용 2e-06)
+결과: PASS
+### v_nozsnr: 예측 방식: v-prediction, 노이즈 일정: SDXL 기본 (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=929, ā=0.0103997, 예측=v, zero terminal SNR=False, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.978e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.851e-07 (허용 1e-06)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 2.091e-07 (허용 7.33055e-06)
+PASS 정답(target) 학습기 vs diffusers get_velocity: 최대 |차| 6.442e-08 (허용 2e-06)
+결과: PASS
+### v_zsnr_t999: 예측 방식: v-prediction, 노이즈 일정: zero terminal SNR (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=999, ā=0, 예측=v, zero terminal SNR=True, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.968e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.490e-07 (허용 1e-06)
+PASS zero terminal SNR: ā[999] = 0: 최대 |차| 0.000e+00 (허용 1e-12)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 0.000e+00 (허용 7.28064e-06)
+PASS 정답(target) 학습기 vs diffusers get_velocity: 최대 |차| 0.000e+00 (허용 2e-06)
+결과: PASS
+### v_zsnr_t0: 예측 방식: v-prediction, 노이즈 일정: zero terminal SNR (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=0, ā=0.99915, 예측=v, zero terminal SNR=True, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.968e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.490e-07 (허용 1e-06)
+PASS zero terminal SNR: ā[999] = 0: 최대 |차| 0.000e+00 (허용 1e-12)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 1.369e-06 (허용 6.49701e-06)
+PASS 정답(target) 학습기 vs diffusers get_velocity: 최대 |차| 3.233e-07 (허용 2e-06)
+결과: PASS
+### eps_full: 예측 방식: eps, 노이즈 일정: SDXL 기본 (체크포인트 표식 v_pred=없음 ztsnr=없음)
+t=193, ā=0.764466, 예측=eps, zero terminal SNR=False, 원소 4096개
+PASS ā 학습기 vs diffusers: 최대 |차| 4.768e-07 (허용 1e-06)
+PASS ā 학습기 vs 논문 Algorithm 1(numpy): 최대 |차| 2.978e-08 (허용 1e-06)
+PASS diffusers vs Algorithm 1: 최대 |차| 4.851e-07 (허용 1e-06)
+PASS 이 스텝의 ā = 표[t]: 최대 |차| 0.000e+00 (허용 1e-07)
+PASS x_t = sqrt(ā)·x0 + sqrt(1−ā)·noise (diffusers add_noise): 최대 |차| 1.429e-06 (허용 7.02899e-06)
+PASS 정답(target) 학습기 vs diffusers noise: 최대 |차| 0.000e+00 (허용 2e-06)
+결과: PASS

@@ -131,6 +131,18 @@ namespace sd::dgl::models {
         } else {
             calculate_alphas_cumprod(alphas_cumprod.data());
         }
+        // sdxl-lora-vulkan: zero terminal SNR (Lin et al. 2023, Algorithm 1) when the checkpoint carries the "ztsnr" marker
+        // (the convention ComfyUI uses; e.g. NoobAI-XL V-Pred). sqrt(alphas_cumprod) is shifted/scaled so the last step is pure
+        // noise; the last value is then set to 4.8973451890853435e-08 as in ComfyUI to keep sigma_max finite (about 4500).
+        if (tensors.count("ztsnr")) {
+            const double s0 = std::sqrt((double)alphas_cumprod[0]), sT = std::sqrt((double)alphas_cumprod[TIMESTEPS - 1]);
+            for (int i = 0; i < TIMESTEPS; i++) {
+                const double s    = (std::sqrt((double)alphas_cumprod[i]) - sT) * s0 / (s0 - sT);
+                alphas_cumprod[i] = (float)(s * s);
+            }
+            alphas_cumprod[TIMESTEPS - 1] = 4.8973451890853435e-08f;
+            LOG_INFO("zero terminal SNR noise schedule (\"ztsnr\" marker in the checkpoint)");
+        }
         for (int i = 0; i < TIMESTEPS; i++) {
             comp_vis_denoiser->sigmas[i]     = std::sqrt((1 - alphas_cumprod[i]) / alphas_cumprod[i]);
             comp_vis_denoiser->log_sigmas[i] = std::log(comp_vis_denoiser->sigmas[i]);

@@ -1,6 +1,6 @@
 **English** | [한국어](README.ko.md)
 
-# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.6)
+# SDXL LoRA training on Vulkan — no CUDA, no ROCm (v0.7)
 
 **Train SDXL LoRAs on an AMD GPU without ROCm.** This project implements SDXL UNet training (forward, backward and AdamW) on top of [ggml](https://github.com/ggml-org/ggml) and runs it with **plain Vulkan**, so it works on GPUs that ROCm does not support, including integrated graphics. It was developed and tested on an **AMD Radeon 660M iGPU** (6 CUs, shared system memory).
 
@@ -11,7 +11,9 @@
 
 > The code and documentation in this repository were written by a Claude agent (Anthropic); the human author set the goals, made the decisions and judged the results. The full design log, including the mistakes, is in [for_ai.md](for_ai.md) (Korean).
 
-**New in v0.6: `sd-cli` is bundled.** The release archive and the repository now include an SDXL-only build of stable-diffusion.cpp's `sd-cli` (the verified commit `79dc7ca`), so **photos → cache → training → generated images works with this one archive**: nothing else to build or install besides the Vulkan driver. The server, `make_cache.py` and `eval_prompt.sh` find it automatically (`--sd-cli` is now optional). It was checked against the unmodified upstream build: training caches are bit-identical and generated images pixel-identical (with `--rng cpu`). To keep the bundle permissively licensed (MIT/BSD/Apache-2.0), it leaves out other models' tokenizer data and the `cuda` (Philox) random number generator, which upstream marks as ported from AGPL-3.0 code. **Consequence: the default RNG is `cpu`, so the same seed gives a different image than with v0.5 or upstream sd-cli's default** (quality and seed reproducibility are unchanged). Details: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+**New in v0.7: SDXL fine-tunes, v-prediction and zero terminal SNR.** Train LoRAs on SDXL-architecture checkpoints such as **Illustrious** or **NoobAI** instead of the SDXL base: pass the checkpoint with `--model` (and build the cache with the same checkpoint, since fine-tunes also change the text encoders). bf16/f32 checkpoints are converted to f16 on load. **v-prediction** checkpoints (e.g. NoobAI-XL V-Pred) are detected from their `v_pred` marker and trained against the v target, and **zero terminal SNR** (`ztsnr` marker) uses the rescaled noise schedule, both in the trainer and in the bundled `sd-cli` (upstream stable-diffusion.cpp does not implement zero terminal SNR). Override with `--prediction eps|v` and `--zsnr on|off`. The server lets every job pick its base model. Training on the SDXL base is bit-identical to v0.6. **Check the license of the checkpoint you use** — some fine-tunes restrict commercial use and require you to publish LoRAs trained on them (see "v0.7 results").
+
+v0.6 feature: **`sd-cli` is bundled.** The release archive and the repository now include an SDXL-only build of stable-diffusion.cpp's `sd-cli` (the verified commit `79dc7ca`), so **photos → cache → training → generated images works with this one archive**: nothing else to build or install besides the Vulkan driver. The server, `make_cache.py` and `eval_prompt.sh` find it automatically (`--sd-cli` is now optional). It was checked against the unmodified upstream build: training caches are bit-identical and generated images pixel-identical (with `--rng cpu`). To keep the bundle permissively licensed (MIT/BSD/Apache-2.0), it leaves out other models' tokenizer data and the `cuda` (Philox) random number generator, which upstream marks as ported from AGPL-3.0 code. **Consequence: the default RNG is `cpu`, so the same seed gives a different image than with v0.5 or upstream sd-cli's default** (quality and seed reproducibility are unchanged). Details: [third_party/stable-diffusion.cpp/SDXL_ONLY.md](third_party/stable-diffusion.cpp/SDXL_ONLY.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 v0.5 feature: **non-square (aspect-ratio) training.** Train at one rectangular size such as 512×1024 or 768×512 instead of a center-cropped square: `tools/make_cache.py --width W --height H`, or the width/height fields of the server's cache form. The trainer already handled width and height separately; v0.5 crops the photos to the target aspect ratio and passes the real width and height to SDXL's size conditioning. Verified on non-square inputs against stable-diffusion.cpp and PyTorch (see "v0.5 results"). Square caches are bit-identical to v0.4.
 
@@ -25,12 +27,24 @@ v0.2 feature: **convolution LoRA (LoCon)**. `--conv-rank N` also puts LoRA on th
 Without the option it behaves exactly like v0.1 (verified: bit-identical training loss with the same seed).
 Also in v0.2: fixed a measurement error that made `tools/guard.sh` (memory guard) kill healthy jobs inside LXC (see section 5 of Usage).
 
+## v0.7 results: training on SDXL fine-tunes, v-prediction
+Same 5 dog photos, 512px, 300 steps, fp16. The cache was built with each checkpoint's own text encoders.
+
+| [Illustrious-XL v2.0](https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0) (eps). Left: without LoRA, right: with the LoRA trained on Illustrious. Rows: beach / snowy forest / sofa (768px, seed 42) |
+|---|
+| ![](docs/images/illu_v07_base_vs_lora.png) |
+
+- **Illustrious (eps fine-tune): works.** Without the LoRA this anime-oriented model draws other dogs; with it, the trained corgi appears and the scene in the prompt is followed. 7.8 s/step, no overflows, all 560 modules trained
+- **NoobAI-XL V-Pred (v-prediction + zero terminal SNR): trains correctly**, detected automatically from the checkpoint (bf16 weights converted to f16). The trained corgi appears clearly, but after 300 steps the LoRA overfits to the training photos' orange backdrop; the 100/200/300-step checkpoints show a normal progression (scene followed → subject learned → overfit). NoobAI overfits faster than Illustrious, so use fewer steps (about 150–200 for this data). **Images and LoRAs made with NoobAI are not included in this repository**, because its license prohibits commercial use (including generated images) and requires LoRAs trained on it to be published
+- **Correctness**: the noise schedule (with and without zero terminal SNR), the noisy input and the training target (eps or v) match diffusers' `DDPMScheduler` (`rescale_betas_zero_snr`, `add_noise`, `get_velocity`) and an independent implementation of the paper's algorithm (6/6, `tests/check_vpred_target.py`). Training on the SDXL base and the bundled `sd-cli` on SDXL base images are bit/pixel-identical to v0.6
+- **Zero terminal SNR in `sd-cli`**: with NoobAI V-Pred the bundled `sd-cli` now uses the rescaled schedule (first sigma ≈ 4500 instead of 14.6, as ComfyUI does). Images with and without it were both fine in our comparison, and we did not find prompts where the difference is dramatic. Details: [`verification/`](verification/README.md)
+
 ## v0.6 results: the bundled sd-cli gives the same results
 The bundled `sd-cli` was rebuilt from this repository (`tools/build_sd_cli.sh`) and compared with the unmodified upstream build of the same commit that all earlier verification used:
 - Training caches (square 384, 768×512): **bit-identical** (30 `.npy` files), preview images pixel-identical
 - SDXL images with and without a LoRA: **pixel-identical** with `--rng cpu` (the bundled default), also across repeated runs
 - UNet output vs stable-diffusion.cpp with references made by the bundled sd-cli: 2.3e-4 (square) and 2.4e-4 (256×512), as before
-- `--rng cuda` is refused with an explanatory message. 62/62 server tests (new: the server finds the `sd-cli` next to it). Details: [`verification/`](verification/README.md)
+- `--rng cuda` is refused with an explanatory message. 62/62 server tests (new: the server finds the `sd-cli` next to it). Details: [`verification/`](verification/v0.6/README.md)
 
 ## v0.5 results: non-square training (1:2 portrait)
 Same 5 dog photos and settings (500 steps, fp16, seed 42): one LoRA trained at **512×1024** (photos center-cropped to 1:2) and, for comparison, one trained at a square **704×704** (almost the same pixel count). Images generated at **704×1408**, a 1:2 portrait size not used in training (about 1 megapixel), with the same prompts and seeds.
@@ -277,7 +291,9 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog1024 --ckpt --native all 
 | `--save-every N` | intermediate saves `<out>_s<step>.safetensors` |
 | `--resume <lora>` | continue training (with `--lr 0`: fixed-seed loss evaluation) |
 | `--t-min/--t-max` | timestep range (default 0..999) |
-| `--model <ckpt>` | SDXL checkpoint (default `models/sd_xl_base_1.0.safetensors`) |
+| `--model <ckpt>` | SDXL checkpoint (default `models/sd_xl_base_1.0.safetensors`). **v0.7**: any SDXL-architecture fine-tune (Illustrious, NoobAI, ...); bf16/f32 weights are converted to f16. Build the cache with the same checkpoint |
+| `--prediction auto\|eps\|v` | **v0.7** training target. `auto` (default): `v` if the checkpoint has the `v_pred` marker, else `eps` |
+| `--zsnr auto\|on\|off` | **v0.7** zero terminal SNR noise schedule (Lin et al. 2023). `auto` (default): on if the checkpoint has the `ztsnr` marker or the prediction is `v` |
 | `--backend vulkan\|cpu` | default vulkan |
 
 - `GGML_VK_DISABLE_F16=1`: run matrix multiplication in f32 (required up to v0.2). **v0.3**: without it, training uses fp16 matmul with automatic loss scaling. `S=` at the end of each step line is the current loss scale; an overflow prints an `overflow step N: ...` line. A summary (last S, skipped steps) is printed at the end
@@ -285,6 +301,7 @@ GGML_VK_DISABLE_F16=1 build/sdxl_lora --train cache/dog1024 --ckpt --native all 
 - The output LoRA is kohya format (`lora_unet_<block>_attn1_to_q.lora_down.weight` / `.lora_up.weight` / `.alpha`)
   - LoCon modules: `lora_unet_input_blocks_1_0_in_layers_2.lora_down.weight` `[rank, in, 3, 3]`, `.lora_up.weight` `[out, rank, 1, 1]`, metadata `ss_network_args = {"conv_dim", "conv_alpha"}`. stable-diffusion.cpp loads 1878/1878 tensors (verified)
   - `--resume` needs the same `--rank/--alpha/--conv-rank/--conv-alpha` as the file
+  - **v0.7**: v-prediction LoRAs carry `ss_v_parameterization` and, with zero terminal SNR, `ss_zero_terminal_snr` in the metadata (same keys as kohya sd-scripts). A LoRA only works well on the kind of checkpoint it was trained on (eps vs v, and the same fine-tune family)
 
 ### 3. Job-queue web server (v0.4)
 A web server that runs cache building, training and image generation **one at a time from a queue**. Queue up several jobs, go do something else, and come back to the results.
@@ -339,12 +356,12 @@ curl -X POST localhost:8090/api/jobs/remove-many -d '{"ids":[1,2],"delete_files"
 ```
 | Endpoint | Description |
 |---|---|
-| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0 = `size`; default `dst` becomes `cache/<folder>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (default: auto, CPU above 512×512 pixels)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`/`height` 1024 (multiples of 64), `steps` 20, `cfg` 7, `seed` 42). Whether paths exist is checked **when the job starts**, so a job can use a cache or LoRA that an earlier queued job will create |
+| `POST /api/jobs` | `type`: `cache` (`src`, `dst`, `size` 512, **v0.5** `width`/`height` (0 = `size`; default `dst` becomes `cache/<folder>_<W>x<H>`), `caption`, `prefix`, `vae_backend` `"cpu"`/`"vulkan"` (default: auto, CPU above 512×512 pixels), **v0.7** `model` (base checkpoint whose text encoders are used; a `.safetensors` directly in `<root>/models/` may be a symlink to a file elsewhere)) / `train` (`data`, `out`, `name`, `steps` 200, `lr`, `rank`, `alpha`, `conv_rank`, `conv_alpha`, `seed`, `save_every`, `ckpt` true, `native` "all", `resume`, `model`, `fp16` true, `loss_scale`, `t_min`, `t_max`, **v0.7** `prediction` auto/eps/v, `zsnr` auto/on/off) / `generate` (`prompt`, `negative`, `lora`, `lora_weight` 1, `width`/`height` 1024 (multiples of 64), `steps` 20, `cfg` 7, `seed` 42, **v0.7** `model`, `prediction` (sd-cli detects v-prediction itself; only for checkpoints without the marker)). Whether paths exist is checked **when the job starts**, so a job can use a cache or LoRA that an earlier queued job will create |
 | `GET /api/jobs`, `GET /api/jobs/<id>`, `GET /api/jobs/<id>/log` | list, details (last 60 log lines, result files), full log |
 | `POST /api/jobs/<id>/cancel`, `/kill`, `/move` (`{"dir":"up"/"down"/"top"}`), `/remove` (`{"delete_files":bool}`) | cancel, kill, reorder queued jobs, remove a finished job |
 | `POST /api/jobs/remove-many` | `{"ids":[…], "delete_files":bool}`. Queued and running jobs are skipped. File deletion only removes **files that job created** (the LoRA and its `_s<step>` checkpoints, generated image and log, the cache's `.npy`, `.check.png`, `cache.dgl`, `captions.txt`). Source photos are never deleted |
 | `POST /api/queue/cancel-all` (optionally `{"running":true,"force":true}`), `/pause`, `/resume` | cancel all queued jobs, pause/resume the queue |
-| `GET /api/config`, `GET /api/list` | server settings; LoRAs, caches and image folders to pick from in the forms |
+| `GET /api/config`, `GET /api/list` | server settings; LoRAs, caches, image folders and (v0.7) base checkpoints in `<root>/models` to pick from in the forms |
 | `GET /files/<path>` | download a file inside `--root` |
 | v0.3 compatible: `POST /api/train`, `GET /api/status`, `POST /api/stop`, `GET /api/log` | `/api/train` now queues the job instead of refusing (409) |
 
@@ -365,14 +382,17 @@ python3 tools/gallery.py out/eval     # index.html with the same prompts side by
 | `sdxl_lora --train <dir> --grad-check` | checks checkpointing gradients = full-graph gradients (compared at step 2) |
 | `sdxl_lora --mem-plan <latent side \| WxH> [--ckpt] [--native all]` | computes training-graph memory without a GPU (64 = 512px, 128 = 1024px; **v0.5** `64x128` = 512×1024px) |
 | `SDXL_NAN_DEBUG=1 sdxl_lora --train ... --steps N` | finds the first node that produces a non-finite value at step N (non-checkpointing mode). **v0.3**: also checks backward nodes |
-| `python3 tests/test_server.py build/sdxl_lora_server` | job-server tests, **62 checks** (v0.4: 56, v0.5 adds non-square cache and automatic VAE backend, v0.6 bundled sd-cli auto-detection) with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
+| `python3 tests/check_vpred_target.py <dump dir>` | **v0.7** compares the trainer's noise schedule, noisy input and target (eps/v, zero terminal SNR) with diffusers (needs `diffusers`, `torch`). Make the dump with `SDXL_DUMP_TARGET=<dir> sdxl_lora --train ... --steps 1` |
+| `python3 tests/test_server.py build/sdxl_lora_server` | job-server tests, **69 checks** (v0.4: 56, v0.5 adds non-square cache and automatic VAE backend, v0.6 bundled sd-cli auto-detection, v0.7 per-job model and prediction, symlinked checkpoints in `models/`) with fake trainer and sd-cli (no GPU): ordering, reordering, cancel/kill including child processes, restart recovery, path restrictions, selective deletion that keeps source photos, tokens, UI off / custom frontend / CORS |
 | `tools/guard.sh <log> <cmd>` | memory guard for iGPUs: kills the command when GTT + system used exceeds `GUARD_LIMIT_MIB`. **v0.2**: inside an LXC container, "used" is read from cgroup `memory.stat` (anon+kernel+shmem) instead of `free -m` (unchanged when run directly on a host). In LXC (lxcfs), `free` jumped by several GiB while a model was being uploaded to the GPU and killed healthy jobs (`verification/v0.2/logs/stage4_sdcpp_memory_spike_investigation.txt`) |
 
-## Known limitations (v0.6)
+## Known limitations (v0.7)
 - Batch size 1, one resolution per training run (square or, since v0.5, one rectangle; no aspect-ratio buckets that mix several ratios), UNet LoRA only (no text-encoder LoRA). The proj_in/out and ff Linear layers inside the transformers are not targeted (kohya's default includes them)
 - Only two groups of per-module rank/alpha (attention, 1x1 and Linear / 3x3 convolution). No per-block rank like kohya's `block_dims`
 - fp16 matmul training (v0.3) was verified with a 1024px attention LoRA for 200 steps and a 256px LoCon for 40 steps. Weights and activations are stored as before (f16 weights, f32 activations), so memory is the same as f32 training: it is faster, not smaller
-- Step time rises by about 1.4× roughly 90 seconds into the v0.5 runs (512×1024 and 704², reproducible; not explained by the GPU clocks and temperature visible from inside the container; cause unknown). Earlier: about +15% in long 1024px runs
+- Step time rose by about 1.4× roughly 90 seconds into the v0.5 runs (512×1024 and 704², reproducible; not explained by the GPU clocks and temperature visible from inside the container; cause unknown). The v0.7 512px runs stayed at 7.5–7.8 s/step for 300 steps. Earlier: about +15% in long 1024px runs
+- **v0.7**: fine-tunes must have the SDXL architecture (SD 1.5, SD3, Flux and other models are not supported). Verified with Illustrious-XL v2.0 (eps) and NoobAI-XL V-Pred 1.0 (v-prediction + zero terminal SNR) at 512px for 300 steps. A LoRA trained on a v-prediction model does not work on eps models and vice versa
+- **v0.7**: the licenses of fine-tuned checkpoints vary and some are stricter than SDXL's (NoobAI: no commercial use, including generated images, and LoRAs trained on it must be published). This project's code is MIT, but what you train and generate with a checkpoint is governed by that checkpoint's license
 - The bundled `sd-cli` is SDXL-only (other models' tokenizer data removed) and has no `cuda` (Philox) RNG: images use `--rng cpu`, so seeds do not reproduce images made with the `cuda` RNG (v0.5 and earlier, upstream sd-cli's default, AUTOMATIC1111 on NVIDIA). Use upstream stable-diffusion.cpp via `--sd-cli` if you need that
 - The server runs one job at a time (GPU memory). Batches are several jobs (the web UI's image count adds one job per seed). No user accounts (a single token)
 - Only one GPU has been verified: Radeon 660M (RADV)

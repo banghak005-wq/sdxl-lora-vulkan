@@ -1,6 +1,6 @@
-# v0.6 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
+# v0.7 서버 동작 시험 (가짜 학습기·가짜 sd-cli로. GPU·모델 불필요)
 # 사용: python3 tests/test_server.py build/sdxl_lora_server
-# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 62항목을 확인한다. 끝나면 임시 폴더를 지운다.
+# 임시 폴더에 가짜 프로그램과 작업 폴더를 만들고 포트 8091에서 서버를 띄워 69항목을 확인한다. 끝나면 임시 폴더를 지운다.
 import json, os, shutil, signal, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 SERVER = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'build/sdxl_lora_server')
@@ -309,6 +309,36 @@ bad_cors = subprocess.run([SERVER, '--root', ROOT, '--cli', os.path.join(T, 'bin
 check('--cors 잘못된 값 거부', bad_cors.returncode == 2)
 bad_ui = subprocess.run([SERVER, '--root', ROOT, '--cli', os.path.join(T, 'bin/fake_lora'), '--ui', os.path.join(T, 'nope'), '--port', '8091'], capture_output=True, timeout=10)
 check('--ui 없는 폴더 거부', bad_ui.returncode == 2)
+
+# v0.7: 작업별 바탕 모델 (SDXL 파생 체크포인트) + 학습 예측 방식
+start()
+os.makedirs(os.path.join(ROOT, 'models'), exist_ok=True)
+for n in ('illu.safetensors', 'sdxl_vae.safetensors'):
+    open(os.path.join(ROOT, 'models', n), 'w').write('x')
+ext = os.path.join(T, 'elsewhere.safetensors'); open(ext, 'w').write('x')
+os.symlink(ext, os.path.join(ROOT, 'models', 'linked.safetensors'))   # 작업 폴더 밖 모델을 models/에 링크 (흔한 배치)
+os.symlink(ext, os.path.join(ROOT, 'out_link.safetensors'))           # models/ 밖의 링크는 여전히 거부돼야 함
+c, lst = call('/api/list')
+check('v0.7 목록: models/ 체크포인트 (VAE 제외)', c == 200 and 'models/illu.safetensors' in lst.get('models', []) and not any('vae' in m for m in lst.get('models', [])), str(lst.get('models')))
+mid = call('/api/jobs', {'type': 'cache', 'src': 'dataset/dogs', 'dst': 'cache/illu', 'model': 'models/illu.safetensors', 'caption': 'x'})[1]['id']
+tid = call('/api/jobs', {'type': 'train', 'data': 'cache/ready', 'steps': 1, 'model': 'models/illu.safetensors', 'prediction': 'v', 'zsnr': 'on', 'out': 'out/vp.safetensors'})[1]['id']
+gid = call('/api/jobs', {'type': 'generate', 'prompt': 'dog', 'model': 'models/illu.safetensors', 'prediction': 'v', 'width': 512, 'height': 512})[1]['id']
+bid = call('/api/jobs', {'type': 'train', 'data': 'cache/ready', 'steps': 1, 'prediction': 'x0'})[1]['id']
+wait(lambda: all(jobs()[i]['state'] in ('done', 'failed') for i in (mid, tid, gid, bid)), 60, 'v0.7 작업')
+def cmd(i):
+    return open(os.path.join(ROOT, 'jobs', str(i), 'log.txt'), encoding='utf-8').readline()
+cdgl = open(os.path.join(ROOT, 'cache/illu/cache.dgl')).read() if os.path.exists(os.path.join(ROOT, 'cache/illu/cache.dgl')) else ''
+check('v0.7 캐시: 텍스트 인코더 = 작업의 model', 'models/illu.safetensors' in next((l for l in cdgl.splitlines() if 'load_text_encoder' in l), ''))
+check('v0.7 학습: --model 작업 모델 + --prediction v --zsnr on', jobs()[tid]['state'] == 'done' and "/models/illu.safetensors'" in cmd(tid) and "'--prediction' 'v'" in cmd(tid) and "'--zsnr' 'on'" in cmd(tid), cmd(tid)[:200])
+check('v0.7 생성: -m 작업 모델 + --prediction v', "'-m' " in cmd(gid) and "/models/illu.safetensors'" in cmd(gid) and "'--prediction' 'v'" in cmd(gid), cmd(gid)[:200])
+lid = call('/api/jobs', {'type': 'generate', 'prompt': 'dog', 'model': 'models/linked.safetensors', 'width': 512, 'height': 512})[1].get('id')
+c_bad, _ = call('/api/jobs', {'type': 'generate', 'prompt': 'dog', 'model': 'out_link.safetensors', 'width': 512, 'height': 512})
+c_up, _ = call('/api/jobs', {'type': 'generate', 'prompt': 'dog', 'model': 'models/../out_link.safetensors', 'width': 512, 'height': 512})
+wait(lambda: jobs()[lid]['state'] in ('done', 'failed'), 30, '링크 모델 생성')
+check('v0.7 models/ 아래 링크 모델 허용 (목록에 models/<이름>, 생성 -m 링크 경로)', 'models/linked.safetensors' in lst.get('models', []) and jobs()[lid]['state'] == 'done' and "/models/linked.safetensors'" in cmd(lid), cmd(lid)[:160])
+check('v0.7 models/ 밖 링크·.. 우회는 여전히 거부', c_bad == 400 and c_up == 400, f'{c_bad} {c_up}')
+check('v0.7 잘못된 prediction 거부', jobs()[bid]['state'] == 'failed' and 'prediction' in jobs()[bid]['error'], jobs()[bid]['error'])
+srv.terminate(); srv.wait()
 
 # v0.6: 릴리스 묶음 구조(서버 옆에 sdxl_lora, sd-cli)면 --cli/--sd-cli 없이 자동으로 찾음
 rel = os.path.join(T, 'rel')

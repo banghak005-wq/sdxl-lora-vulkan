@@ -55,20 +55,28 @@ struct StFile {
     }
 };
 
-// raw 데이터(src_type)를 dst 텐서 타입으로 바꿔 백엔드에 올린다 (f16→f32 변환만 지원)
+// raw 데이터(src_type)를 dst 텐서 타입으로 바꿔 백엔드에 올린다
+// 원본: F16/BF16/F32, 대상: F16/F32 (v0.7: SDXL 파생 체크포인트의 bf16·f32 가중치를 f16으로. 같은 타입이면 그대로 복사)
 static void st_upload(ggml_tensor * dst, ggml_type src_type, const std::vector<uint8_t> & raw) {
     if (dst->type == src_type) {
         ggml_backend_tensor_set(dst, raw.data(), 0, raw.size());
         return;
     }
-    if (dst->type == GGML_TYPE_F32 && src_type == GGML_TYPE_F16) {
-        const size_t       n = raw.size() / 2;
-        std::vector<float> f(n);
-        ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), f.data(), (int64_t) n);
+    if (dst->type != GGML_TYPE_F32 && dst->type != GGML_TYPE_F16)
+        throw std::runtime_error(std::string("변환 미지원: ") + ggml_type_name(src_type) + " -> " + ggml_type_name(dst->type));
+    const size_t       n = raw.size() / ggml_type_size(src_type);
+    std::vector<float> f(n);
+    if (src_type == GGML_TYPE_F16) ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), f.data(), (int64_t) n);
+    else if (src_type == GGML_TYPE_BF16) ggml_bf16_to_fp32_row((const ggml_bf16_t *) raw.data(), f.data(), (int64_t) n);
+    else if (src_type == GGML_TYPE_F32) memcpy(f.data(), raw.data(), n * sizeof(float));
+    else throw std::runtime_error(std::string("변환 미지원: ") + ggml_type_name(src_type) + " -> " + ggml_type_name(dst->type));
+    if (dst->type == GGML_TYPE_F32) {
         ggml_backend_tensor_set(dst, f.data(), 0, n * sizeof(float));
         return;
     }
-    throw std::runtime_error(std::string("변환 미지원: ") + ggml_type_name(src_type) + " -> " + ggml_type_name(dst->type));
+    std::vector<ggml_fp16_t> h(n);
+    ggml_fp32_to_fp16_row(f.data(), h.data(), (int64_t) n);
+    ggml_backend_tensor_set(dst, h.data(), 0, n * sizeof(ggml_fp16_t));
 }
 
 // ---------- .npy (little-endian f32, C 순서) ----------
@@ -138,10 +146,13 @@ static void npy_save(const std::string & p, const std::vector<int64_t> & shape, 
 }
 
 // ---------- SDXL 이산 스케줄 (scaled_linear, 1000스텝) ----------
+// v0.7: zsnr = zero terminal SNR 보정 (Lin et al. 2023 "Common Diffusion Noise Schedules and Sample Steps are Flawed"
+//       Algorithm 1 = diffusers rescale_zero_terminal_snr). sqrt(ā)를 마지막이 0, 처음은 그대로가 되게 선형 변환 → ā_999 = 0
+//       (마지막 단계는 x_t = 순수 노이즈, sigma = 무한대. v-pred 학습용; NoobAI V-Pred 등)
 struct DiscreteSchedule {
     std::vector<double> sigmas, log_sigmas, alphas_cumprod;
 
-    DiscreteSchedule() {
+    explicit DiscreteSchedule(bool zsnr = false) {
         const int    T  = 1000;
         const double b0 = sqrt(0.00085), b1 = sqrt(0.012);
         double       ac = 1.0;
@@ -149,7 +160,16 @@ struct DiscreteSchedule {
             const double b = b0 + (b1 - b0) * i / (T - 1);
             ac *= 1.0 - b * b;
             alphas_cumprod.push_back(ac);
-            sigmas.push_back(sqrt((1.0 - ac) / ac));
+        }
+        if (zsnr) {
+            const double s0 = sqrt(alphas_cumprod.front()), sT = sqrt(alphas_cumprod.back());
+            for (double & a : alphas_cumprod) {
+                const double s = (sqrt(a) - sT) * s0 / (s0 - sT);
+                a              = s * s;
+            }
+        }
+        for (double a : alphas_cumprod) {
+            sigmas.push_back(sqrt((1.0 - a) / a));  // zsnr이면 마지막은 inf
             log_sigmas.push_back(log(sigmas.back()));
         }
     }

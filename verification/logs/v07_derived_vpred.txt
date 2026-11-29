@@ -1,0 +1,30 @@
+# v0.7 SDXL 파생 체크포인트 + v-prediction + zero terminal SNR — 2026-11-29 KST, M8 (Radeon 660M, RADV Mesa 25.0.7)
+# 모델: Illustrious-XL v2.0 (eps, CreativeML OpenRAIL-M, sha256 c2a1a3ea…), NoobAI-XL V-Pred 1.0 (v + ztsnr, FAIPL+추가조건, sha256 ea349eea…; 이 모델로 만든 LoRA·그림은 저장소에 넣지 않음)
+
+## 1. 학습 정답·노이즈 일정 vs diffusers 0.31.0 / 논문 Algorithm 1 (tests/check_vpred_target.py): 6/6 PASS (logs/v07_vpred_target.txt)
+
+## 2. 회귀
+- SDXL 원본 eps 학습 5스텝: v0.6 학습기와 손실 5개·LoRA 파일 비트 일치 (평균 손실: 0.25940)
+- sd-cli(v0.7, zero-SNR 패치) vs v0.6 sd-cli, SDXL 원본 512 8스텝: 다른 픽셀 0.00%, 평균 |차| 0.000, 최대 0, PSNR 168.1 dB (기준 1·2회차도 일치)
+
+## 3. 체크포인트 판별·로드
+- Illustrious: 예측 방식: eps, 노이즈 일정: SDXL 기본 (체크포인트 표식 v_pred=없음 ztsnr=없음), UNet f16 1680개
+- NoobAI V-Pred: 예측 방식: v-prediction, 노이즈 일정: zero terminal SNR (체크포인트 표식 v_pred=있음 ztsnr=있음), UNet bf16 1680개 → f16 (최대 |w| 2.344, f16 범위 초과 0, 비정규 0.158%)
+- sd-cli: NoobAI에서 'running in v-prediction mode' + 'zero terminal SNR noise schedule ("ztsnr" marker in the checkpoint)'
+
+## 4. 실제 학습 (강아지 5장 512px, 300스텝, fp16, ckpt, seed 42, rank 8, lr 1e-4)
+- illu: 7.78s /스텝, 평균 손실: 0.10976, 마지막 S=65536, 건너뛴 스텝 0 (AdamW 갱신 300번), peak_sum=6864MiB, up이 전부 0인 모듈 0/560
+- noob: 7.67s /스텝, 평균 손실: 0.28234, 마지막 S=65536, 건너뛴 스텝 0 (AdamW 갱신 300번), peak_sum=6540MiB, up이 전부 0인 모듈 0/560
+## 5. 생성 판정 (Claude가 직접 봄, 768px)
+- Illustrious (20스텝 cfg 7): 기본 3장은 애니메이션풍 다른 개(아키타·흰 개), LoRA 3장은 학습한 코기 + 해변·눈 숲·소파 장면 모두 따름 → 파생 체크포인트 학습 성공. 그림: docs/images/illu_v07_*.png
+- NoobAI V-Pred (24스텝 cfg 5 euler, 모델 카드 권장): 기본은 "sks dog"를 몰라 엉뚱한 그림. LoRA 300스텝은 세 장 모두 학습한 코기가 선명하지만 학습 사진의 주황 배경에 수렴(과적합, 장면 무시).
+  중간 LoRA: 100스텝 = 장면 따름·일반 개, 200스텝 = 코기화 시작·배경 주황화, 300스텝 = 완전 과적합 → 정상적인 학습 곡선. NoobAI는 Illustrious보다 빨리 과적합 (이 데이터면 150~200스텝 권장)
+- zero-SNR 켬(v0.7 sd-cli) vs 끔(v0.6 sd-cli), NoobAI 기본 3장 같은 seed: 둘 다 정상 그림, 첫 sigma 14.6 → ≈4500이라 초반 구도가 달라질 수 있음(해변: 개 ↔ 사람), 눈 숲·소파는 구도 거의 같고 세부만 다름. 이 프롬프트들에선 끈 쪽의 뚜렷한 열화는 안 보임
+- "pure black/white background" 프롬프트는 켬·끔 모두 인물 없이 단색으로 무너짐 → 프롬프트 문제로 보고 판정에서 제외
+
+## 6. Release 묶음 그대로 (sdxl-lora-vulkan-v0.7-linux-x86_64.tar.gz를 풀어서, 서버 옵션은 --root·--token만)
+- models/ 아래 심볼릭 링크 체크포인트 3개가 목록에 models/<이름>으로 나옴
+- cache {model: Illustrious} → DGL 텍스트 인코더 = models/Illustrious-XL-v2.0.safetensors
+- train {model: Illustrious, 3스텝} → "예측 방식: eps, 노이즈 일정: SDXL 기본" / train {model: NoobAI V-Pred, 3스텝} → "예측 방식: v-prediction, 노이즈 일정: zero terminal SNR"
+- generate {model: Illustrious, LoRA} → sd-cli "eps-prediction mode", 512x512 그림
+- guard 합계 최대 8033MiB. 시험 서버 종료, NoobAI 시험 LoRA 삭제

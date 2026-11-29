@@ -15,7 +15,7 @@ This folder is a **reduced and slightly modified copy** of [stable-diffusion.cpp
 - Optional libraries and backends not used by this build: `thirdparty/libwebp`, `thirdparty/libwebm` (WebP/WebM I/O), `thirdparty/cutlass` and `src/core/cuda` (CUDA; `src/core/cuda/registration.h` is kept because a generated header includes it), `src/core/metal`, `thirdparty/httplib.h` and `examples/server` (sd-server)
 - Repository material not needed to build sd-cli: `assets/` (sample images and videos), `docs/`, `docker/`, `scripts/`, `start-server.*`, editor/git configuration files (`.gitignore`, `.gitattributes`, ...; they would affect the enclosing repository), upstream's `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md`
 
-## What was modified (8 files; full diff: `patches/sdcpp-sdxl-only.patch` at the repository root)
+## What was modified (9 files; full diff: `patches/sdcpp-sdxl-only.patch` at the repository root)
 | File | Change |
 |---|---|
 | `src/tokenizers/vocab/vocab.cpp` | Only the CLIP merges are embedded; the other loaders throw "not included in this SDXL-only build" |
@@ -25,9 +25,13 @@ This folder is a **reduced and slightly modified copy** of [stable-diffusion.cpp
 | `examples/common/common.cpp` | `--rng` help text |
 | `examples/CMakeLists.txt` | The server example is not added |
 | `CMakeLists.txt` | Version and commit are fixed (this copy has no `.git`; git would report the enclosing repository) |
+| `src/dgl/models/denoising_parameterization.cpp` (v0.7) | **Zero terminal SNR**: if the checkpoint has the `ztsnr` marker (ComfyUI's convention, e.g. NoobAI-XL V-Pred), the discrete noise schedule is rescaled with Lin et al. 2023 Algorithm 1 and the last alphas_cumprod is set to 4.8973451890853435e-08 as in ComfyUI (sigma_max ≈ 4500). Upstream stable-diffusion.cpp (checked up to `3d0df00`, 2026-11-29) does not implement this. Checkpoints without the marker are unaffected |
+
+## Line endings
+33 upstream files (Oniguruma, utf8proc, `clip_merges.hpp` and a few sources) use CRLF line endings. `.gitattributes` in this folder (`* -text`) keeps Git from converting them, so the copy stays byte-identical to upstream. (The first v0.6 commit was made without it, and Git on Windows stored those 33 files with LF; the content is otherwise identical.)
 
 ## Verified (sdxl-lora-vulkan v0.6)
-Against the unmodified upstream build of the same commit (`79dc7ca`, ggml `eeda9ec4`): training caches built with both are bit-identical, and SDXL images generated with `--rng cpu` (with and without a LoRA) are pixel-identical. See `verification/` in the repository.
+Against the unmodified upstream build of the same commit (`79dc7ca`, ggml `eeda9ec4`): training caches built with both are bit-identical, and SDXL images generated with `--rng cpu` (with and without a LoRA) are pixel-identical (v0.6). v0.7: with the zero-SNR change, SDXL base images stay pixel-identical to the v0.6 build; with NoobAI-XL V-Pred the log shows "zero terminal SNR noise schedule". See `verification/` in the repository.
 
 ## Third-party code inside this folder
 `thirdparty/` (stb, nlohmann/json, miniz, kuba--/zip, darts-clone, Oniguruma, utf8proc) and code that upstream marks as ported from other projects (PyTorch, llama.cpp, sentencepiece, NumCpp, ...) keep their own licenses. All of them, with full license texts, are listed in `THIRD_PARTY_LICENSES.md` at the repository root.

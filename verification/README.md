@@ -1,38 +1,43 @@
-# verification — 검증 결과물 (v0.6)
+# verification — 검증 결과물 (v0.7)
 
-이 폴더는 v0.6 코드(sd-cli 동봉)를 실제로 돌린 **증거**다. 이전 판 검증은 [`v0.5/`](v0.5/README.md), [`v0.4/`](v0.4/README.md), [`v0.3/`](v0.3/README.md), [`v0.2/`](v0.2/README.md), [`v0.1/`](v0.1/README.md)에 그대로 있다 (학습한 LoRA 파일은 배포하지 않음).
+이 폴더는 v0.7 코드(SDXL 파생 체크포인트 + v-prediction + zero terminal SNR)를 실제로 돌린 **증거**다. 이전 판 검증은 [`v0.6/`](v0.6/README.md), [`v0.5/`](v0.5/README.md), [`v0.4/`](v0.4/README.md), [`v0.3/`](v0.3/README.md), [`v0.2/`](v0.2/README.md), [`v0.1/`](v0.1/README.md)에 그대로 있다 (학습한 LoRA 파일은 배포하지 않음).
 환경: AMD Radeon 660M (RDNA2 iGPU, 6 CU, UMA), Mesa 25.0.7 RADV, Vulkan 1.4, Linux 7.0, glibc 2.41. 로그의 경로는 `<work>`(작업 폴더)로 치환했다.
 
-**무엇을 검증했나**: v0.6이 동봉하는 sd-cli(`third_party/stable-diffusion.cpp` = sd.cpp `79dc7ca`의 SDXL 전용 사본, Philox 제거, 범용 x86-64 빌드)가 지금까지 모든 검증에 쓴 sd-cli(같은 커밋의 수정 없는 빌드)와 **같은 결과를 내는지**. 학습기와 ggml 패치는 v0.5와 같다.
+시험한 모델:
+- **Illustrious-XL v2.0** (eps, CreativeML OpenRAIL-M, sha256 `c2a1a3ea…`) — 문서 그림은 이 모델로만 만들었다
+- **NoobAI-XL V-Pred 1.0** (v-prediction + zero terminal SNR, 표식 `v_pred`·`ztsnr`, UNet bf16, sha256 `ea349eea…`) — 라이선스(FAIPL-1.0-SD + 상업 금지(생성물 포함) + 파생물 공개 의무) 때문에 **이 모델로 만든 LoRA와 그림은 저장소에 넣지 않았다**. 결과는 숫자와 판정만 기록
 
 ## 한눈에
 
 | 무엇을 | 결과 | 증거 |
 |---|---|---|
-| 동봉 sd-cli를 v0.6 폴더에서 새로 빌드 (`tools/build_sd_cli.sh`, ggml도 GitHub에서 새로 받음) | 성공, 버전 `master-1127-79dc7ca+sdxl-only`, 의존 라이브러리·glibc 2.38+는 학습기와 같음 | `logs/v06_bundled_sdcli.txt` 빌드 |
-| 학습 캐시 (정사각형 384, 직사각형 768x512) | 기준 sd-cli + v0.5 도구(`cuda` RNG)와 `.npy` 30개 **비트 일치**, `.check.png` 10장 **픽셀 일치** | 1 |
-| SDXL 생성 (LoRA 있음·없음, 768x512) | 동봉 sd-cli 기본값(`cpu` RNG) = 기준 sd-cli `--rng cpu`, **픽셀 일치**. 반복 실행도 일치 | 2 |
-| `cuda`(Philox) RNG 제거 | `--rng cuda`, DGL `make_rng("cuda")` → 이유를 밝힌 오류로 종료. 기본값은 `cpu` | 3 |
-| UNet 출력 vs sd.cpp (`--check-ref`, 동봉 sd-cli로 기준값 새로 생성) | 정사각형 256: **2.315e-4**, 직사각형 256x512: **2.365e-4** (지금까지 2.3e-4와 같은 수준) | 4, `sdxl_ref_bundled_*/` |
-| 참고: CPU vs 660M 학습 속도 (512px) | 660M fp16 7.5 s/스텝, f32 12.4 / 6650H CPU 최적(6스레드) 26.9 → 660M이 3.6배 빠름. CPU·660M f32 손실 일치 | `logs/v06_cpu_vs_gpu.txt` |
-| 서버 (가짜 학습기·sd-cli) | **62/62 PASS**: v0.5 61항목 + 릴리스 구조(서버 옆에 sd-cli)에서 옵션 없이 sd-cli를 찾아 캐시 작업 실행 | `logs/v06_server_tests.txt` |
+| 학습 노이즈 일정·x_t·정답(eps / v) vs diffusers 0.31.0 `DDPMScheduler`(`rescale_betas_zero_snr`, `add_noise`, `get_velocity`) + 논문 Algorithm 1 독립 구현 | **6/6 PASS** (eps, v+zero-SNR, v만, t=999·t=0 경계, 체크포인팅·전체 그래프) | `logs/v07_vpred_target.txt`, `../tests/check_vpred_target.py` |
+| 회귀: SDXL 원본 eps 학습 | v0.6 학습기와 손실 5개·LoRA 파일 **비트 일치** | `logs/v07_derived_vpred.txt` 2 |
+| 회귀: 동봉 sd-cli(zero-SNR 패치) | SDXL 원본 그림이 v0.6 sd-cli와 **픽셀 일치** (표식 없는 모델은 영향 없음) | 2 |
+| 체크포인트 판별·로드 | Illustrious → eps·기본 일정, NoobAI → v + zero-SNR 자동. NoobAI UNet bf16 → f16 (최대 \|w\| 2.344, 넘침 0). sd-cli도 NoobAI에서 v-pred + zero-SNR 자동 | 3 |
+| Illustrious 실제 학습 (300스텝) | 7.78 s/스텝, 넘침 0, 0인 모듈 0/560. 기본은 애니메이션풍 다른 개, LoRA는 학습한 코기 + 장면 따름 → **성공** | 4·5, `../docs/images/illu_v07_base_vs_lora.png` |
+| NoobAI V-Pred 실제 학습 (300스텝) | 7.67 s/스텝, 넘침 0, 0인 모듈 0/560. LoRA는 학습한 코기가 선명하지만 학습 사진 배경으로 **과적합**. 100/200/300스텝 비교로 정상 학습 곡선 확인 (100 = 장면 따름·일반 개 → 300 = 코기·과적합). NoobAI는 더 빨리 과적합 → 150~200스텝 권장 | 4·5 |
+| zero-SNR 켬(v0.7 sd-cli) vs 끔(v0.6) | 둘 다 정상 그림, 첫 sigma 14.6 → ≈4500이라 초반 구도가 달라질 수 있음. 이 프롬프트들에선 끈 쪽의 뚜렷한 열화는 못 봄 (효과가 크게 보이는 장면은 못 찾음) | 5 |
+| 서버 (가짜 학습기·sd-cli) | **69/69 PASS**: v0.6 62항목 + 작업별 `model`(캐시 텍스트 인코더·학습·생성), 학습 `prediction`/`zsnr`, 생성 `prediction`, 잘못된 값 거부, 목록 `models`, `models/` 아래 링크 체크포인트 허용·그 밖의 링크와 `..` 거부 | `logs/v07_server_tests.txt` |
 
 ## 밟은 것
-- 첫 비교에서 생성 그림이 PSNR 26~28dB로 달랐음 → 같은 조건 반복과 LoRA 없음 비교로 가려 보니, **기준 sd-cli의 첫 실행 한 번만 혼자 다른 것**이었음 (기준 2회차 = 동봉판, v0.4에서 기록한 sd-cli 실행 간 차이와 같은 현상). 동봉판은 매번 같음
-- 사본에 `.git`이 없어서 버전 문자열이 바깥 저장소의 커밋을 읽음 → CMake에 버전 고정
-- 생성되는 헤더(`sd_backend_extensions.h`)가 `core/cuda/registration.h`를 무조건 include → CUDA 폴더에서 그 파일 하나만 남김
-- `tools/ref_unet.dgl`도 `make_rng("cuda")`를 써서 동봉판에선 오류 → `cpu`로. 그래서 v0.5 이전 기준 데이터(`v0.1/`, `v0.2/`, `v0.5/sdxl_ref_r256x512/`)는 원본 sd-cli로만 다시 만들 수 있음 (비교 자체는 여전히 유효)
+- 검증 스크립트 첫판은 diffusers가 일정을 float32로 저장한다는 걸 몰라 허용 오차를 1e-12로 잡았고, x_t에서 노이즈를 거꾸로 복원하다 t=0(√(1−ā)=0.029)에서 반올림 오차가 34배로 커짐 → 학습기가 원래 노이즈도 내보내게(`noise.npy`) 하고 허용 오차를 float32 기준으로
+- "pure black/white background" 프롬프트로 zero-SNR 효과를 보려 했으나 켬·끔 모두 인물 없이 단색으로 무너짐 → 프롬프트 문제로 보고 제외
+- NoobAI 다운로드 대기 조건을 `pgrep -f`로 걸었다가 대기 명령 자신이 걸려 무한 대기 → 파일로 상태 확인
 
 ## 파일
-- `logs/v06_bundled_sdcli.txt` — 빌드, 캐시·생성 대조, cuda RNG 거부, `--check-ref`
-- `logs/v06_server_tests.txt` — 서버 시험 62항목 출력
-- `sdxl_ref_bundled_sq256/`, `sdxl_ref_bundled_r256x512/` — 동봉 sd-cli(CPU)로 만든 기준값 (`ref_unet.dgl` 포함). `GGML_VK_DISABLE_F16=1 ../build/sdxl_lora --check-ref sdxl_ref_bundled_sq256 --native all` → 2.315e-4 (SDXL base 체크포인트 필요)
-- `png_px.py` — 표준 라이브러리만으로 PNG 픽셀 비교 (v0.5에서 만든 것)
-- `lora_norms.py`, `lora_filter.py`, `train_stats.py` — 이전 판과 같음
+- `logs/v07_vpred_target.txt` — 정답·일정 대조 6가지 전체 출력
+- `logs/v07_derived_vpred.txt` — 회귀, 판별·로드, 실제 학습 두 개, 생성 판정
+- `logs/v07_server_tests.txt` — 서버 시험 69항목
+- `png_px.py`, `lora_norms.py`, `lora_filter.py`, `train_stats.py` — 이전 판과 같음
 
 ## 재현 (요약)
 ```sh
-tools/build_sd_cli.sh                      # build-sdcli/bin/sd-cli
-python3 tools/make_cache.py dataset/dog cache/x --size 384 --caption "a photo of sks dog"   # 동봉 sd-cli 자동
-# 기준 sd-cli(수정 없는 sd.cpp 79dc7ca)로 같은 캐시를 만들어 .npy를 cmp, 같은 seed --rng cpu 그림을 png_px.py로 비교
+# 정답·일정 대조 (diffusers 필요)
+SDXL_DUMP_TARGET=/tmp/t build/sdxl_lora --train <캐시> --ckpt --native all --steps 1 --lr 0 --prediction v --zsnr on
+python3 tests/check_vpred_target.py /tmp/t
+# 파생 체크포인트: 캐시도 같은 모델로 (텍스트 인코더가 다름)
+python3 tools/make_cache.py dataset/dog cache/illu --size 512 --caption "a photo of sks dog" --model models/Illustrious-XL-v2.0.safetensors
+build/sdxl_lora --train cache/illu --ckpt --native all --steps 300 --model models/Illustrious-XL-v2.0.safetensors --out out/dog_illu.safetensors
+MODEL=models/Illustrious-XL-v2.0.safetensors bash tools/eval_prompt.sh beach "a photo of sks dog on a sunny beach" dog_illu 1 768
 ```

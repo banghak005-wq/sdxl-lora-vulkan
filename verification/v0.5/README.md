@@ -25,7 +25,7 @@
 ## 파일
 - `logs/v05_rect_checks.txt` — 1~4단계 (캐시, 순전파, 기울기, 메모리)
 - `logs/v05_rect_training.txt` — 실제 학습 두 개, 생성 비교 판정, 스텝 시간 관찰
-- `sdxl_ref_r256x512/` — 직사각형 기준값 (sd.cpp CPU, `ref_unet_r256x512.dgl` = v0.5의 `tools/ref_unet.dgl`(cuda RNG)에서 `height = 512`, `lh = 64`만 바꾼 것. v0.6 동봉 sd-cli로는 안 돎(cuda RNG 없음) → 원본 sd.cpp 필요). `GGML_VK_DISABLE_F16=1 ../build/sdxl_lora --check-ref sdxl_ref_r256x512 --native all` → 2.339e-4 (SDXL base 체크포인트 필요)
+- `sdxl_ref_r256x512/` — 직사각형 기준값 (sd.cpp CPU, `ref_unet_r256x512.dgl` = v0.5의 `tools/ref_unet.dgl`(cuda RNG)에서 `height = 512`, `lh = 64`만 바꾼 것. v0.6 동봉 sd-cli로는 안 돎(cuda RNG 없음) → 원본 sd.cpp 필요). `GGML_VK_DISABLE_F16=1 ../../build/sdxl_lora --check-ref sdxl_ref_r256x512 --native all` → 2.339e-4 (SDXL base 체크포인트 필요)
 - `check_vector.py` — 캐시의 잠재값 모양과 SDXL 크기 조건 (h, w) 역산 (numpy)
 - `png_px.py` — 표준 라이브러리만으로 PNG 픽셀 비교 (캐시 `.check.png`는 sd.cpp가 스크립트 전문을 넣어 파일 자체는 달라짐)
 - `lora_norms.py`, `lora_filter.py`, `train_stats.py` — 이전 판과 같음

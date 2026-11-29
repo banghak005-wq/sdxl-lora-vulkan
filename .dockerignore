@@ -1,0 +1,18 @@
+# Only sources, patches and tools are needed to build the image
+.git
+build
+bin
+build-sdcli
+ggml
+ggml-sdcpp
+models
+out
+cache
+dataset
+logs
+jobs
+verification
+docs
+*.safetensors
+*.ckpt
+*.mem

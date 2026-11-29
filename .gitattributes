@@ -1,0 +1,6 @@
+# Keep LF line endings in the working tree on every OS (Git on Windows would otherwise check out CRLF, and the
+# shell scripts then fail inside Linux, e.g. during "docker build" from a Windows checkout).
+* text=auto eol=lf
+# Patches are applied byte-for-byte (patches/sdcpp-sdxl-only.patch contains upstream CRLF lines).
+*.patch -text
+# third_party/stable-diffusion.cpp has its own .gitattributes (* -text): upstream bytes, including CRLF files.

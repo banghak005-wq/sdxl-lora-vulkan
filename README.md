@@ -209,7 +209,17 @@ Prebuilt x86-64 Linux binaries (`sdxl_lora`, `sdxl_lora_server`, and since v0.6 
 Build dependencies (Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. More on building, usage and troubleshooting: [for_ai.md](for_ai.md) 1.11–1.20.
 
 ## Run with Docker (v0.3)
-Put the binaries from Releases (or your own `build/sdxl_lora`, `build/sdxl_lora_server` and `build-sdcli/bin/sd-cli`) in `bin/`. Since ggml is statically linked, **a Debian 13 container with only the Vulkan driver installed can run them directly from a mounted folder.** No ROCm/CUDA image or runtime is needed; for an iGPU you only pass `/dev/dri`.
+**Option A: `Dockerfile` (builds everything from source).** The repository has a two-stage `Dockerfile`: it builds `sdxl_lora`, `sdxl_lora_server` and the bundled `sd-cli` on Debian 13 (ggml is fetched at the pinned commits) and copies only the binaries into a Debian 13 image with the Vulkan driver. No models are included.
+```sh
+docker build -t sdxl-lora-vulkan .        # about 20-30 min; --build-arg JOBS=N for parallel jobs (default 4)
+docker run --rm -it --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" \
+    --user "$(id -u):$(id -g)" -e HOME=/work -v /path/to/work:/work -p 127.0.0.1:8090:8090 sdxl-lora-vulkan
+# → open the printed http://127.0.0.1:8090/?token=... ; /path/to/work/models/ needs sd_xl_base_1.0.safetensors and sdxl_vae.safetensors
+docker run --rm --device /dev/dri ... sdxl-lora-vulkan sdxl_lora --train cache/x --ckpt --native all ...   # CLI instead of the server
+```
+The `.gitattributes` keeps LF line endings in a Windows checkout, so the scripts used during the build also work when you build from Windows. The build steps were run on Debian 13 exactly as written in the `Dockerfile`; `docker build` itself was not run (no Docker in the development container).
+
+**Option B: mount prebuilt binaries.** Put the binaries from Releases (or your own `build/sdxl_lora`, `build/sdxl_lora_server` and `build-sdcli/bin/sd-cli`) in `bin/`. Since ggml is statically linked, **a Debian 13 container with only the Vulkan driver installed can run them directly from a mounted folder.** No ROCm/CUDA image or runtime is needed; for an iGPU you only pass `/dev/dri`.
 ```sh
 # 1) Environment image: Debian 13 + Vulkan driver only (once; no Dockerfile needed, read from stdin)
 docker build -t sdxl-vulkan-env - <<'EOF'

@@ -20,6 +20,10 @@
 | zero-SNR 켬(v0.7 sd-cli) vs 끔(v0.6) | 둘 다 정상 그림, 첫 sigma 14.6 → ≈4500이라 초반 구도가 달라질 수 있음. 이 프롬프트들에선 끈 쪽의 뚜렷한 열화는 못 봄 (효과가 크게 보이는 장면은 못 찾음) | 5 |
 | 서버 (가짜 학습기·sd-cli) | **69/69 PASS**: v0.6 62항목 + 작업별 `model`(캐시 텍스트 인코더·학습·생성), 학습 `prediction`/`zsnr`, 생성 `prediction`, 잘못된 값 거부, 목록 `models`, `models/` 아래 링크 체크포인트 허용·그 밖의 링크와 `..` 거부 | `logs/v07_server_tests.txt` |
 
+## 추가: Dockerfile (2026-11-29, 문서 보강)
+- 개발 컨테이너에 Docker가 없어 `docker build`는 못 돌렸다. 대신 GitHub v0.7(`820015d`)을 새로 받아 `.dockerignore` 규칙대로 거른 빌드 컨텍스트(641개)를 만들고, `Dockerfile` 빌드 단계의 `RUN`을 그대로 실행 → 성공. 서버 실행 파일은 Release와 바이트 동일, 학습기는 크기 같고 바이트만 다름(ggml 오류 메시지의 소스 경로), sd-cli 버전 `master-1127-79dc7ca+sdxl-only`. 이미지 배치(`/opt/sdxl-lora`)대로 서버를 띄우면 학습기·sd-cli·guard 자동 탐지
+- 루트 `.gitattributes`: Windows식 체크아웃(autocrlf=true) 흉내에서 스크립트·소스·Dockerfile CR 0줄, 패치 2개·sd.cpp 사본 607개 바이트 그대로, 기존 파일 변경 0
+
 ## 밟은 것
 - 검증 스크립트 첫판은 diffusers가 일정을 float32로 저장한다는 걸 몰라 허용 오차를 1e-12로 잡았고, x_t에서 노이즈를 거꾸로 복원하다 t=0(√(1−ā)=0.029)에서 반올림 오차가 34배로 커짐 → 학습기가 원래 노이즈도 내보내게(`noise.npy`) 하고 허용 오차를 float32 기준으로
 - "pure black/white background" 프롬프트로 zero-SNR 효과를 보려 했으나 켬·끔 모두 인물 없이 단색으로 무너짐 → 프롬프트 문제로 보고 제외

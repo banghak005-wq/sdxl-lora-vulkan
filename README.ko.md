@@ -207,7 +207,17 @@ tools/build_sd_cli.sh                    # v0.6: 동봉 sd-cli → build-sdcli/b
 빌드 의존(Debian/Ubuntu): `build-essential cmake git glslc libvulkan-dev spirv-headers`. 빌드·사용·문제 해결의 상세는 [for_ai.md](for_ai.md) 1.11~1.20.
 
 ## Docker로 실행 (v0.3)
-Releases의 실행 파일(또는 직접 빌드한 `build/sdxl_lora`, `build/sdxl_lora_server`, `build-sdcli/bin/sd-cli`)을 `bin/`에 두고 쓴다. ggml까지 정적 링크라, **Debian 13 컨테이너에 Vulkan 드라이버만 깔고 이 폴더를 마운트하면 그대로 돈다.** ROCm/CUDA용 특수 이미지나 런타임은 필요 없고, iGPU는 `/dev/dri`만 넘기면 된다.
+**방법 A: `Dockerfile` (전부 소스에서 빌드).** 저장소에 2단계 `Dockerfile`이 있다. Debian 13에서 `sdxl_lora`, `sdxl_lora_server`, 동봉 `sd-cli`를 빌드하고(ggml은 고정 커밋으로 받음), 실행 파일만 Vulkan 드라이버가 든 Debian 13 이미지로 옮긴다. 모델은 들어 있지 않다.
+```sh
+docker build -t sdxl-lora-vulkan .        # 약 20~30분. 병렬 작업 수는 --build-arg JOBS=N (기본 4)
+docker run --rm -it --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" \
+    --user "$(id -u):$(id -g)" -e HOME=/work -v /path/to/work:/work -p 127.0.0.1:8090:8090 sdxl-lora-vulkan
+# → 출력된 http://127.0.0.1:8090/?token=... 열기. /path/to/work/models/에 sd_xl_base_1.0.safetensors, sdxl_vae.safetensors 필요
+docker run --rm --device /dev/dri ... sdxl-lora-vulkan sdxl_lora --train cache/x --ckpt --native all ...   # 서버 대신 CLI
+```
+`.gitattributes`가 Windows에서 받아도 줄바꿈을 LF로 유지하므로, Windows에서 빌드해도 빌드 중 쓰는 스크립트가 깨지지 않는다. 빌드 단계는 `Dockerfile`에 적힌 그대로 Debian 13에서 실행해 확인했고, `docker build` 자체는 돌려 보지 못했다(개발 컨테이너에 Docker가 없음).
+
+**방법 B: 빌드된 실행 파일을 마운트.** Releases의 실행 파일(또는 직접 빌드한 `build/sdxl_lora`, `build/sdxl_lora_server`, `build-sdcli/bin/sd-cli`)을 `bin/`에 두고 쓴다. ggml까지 정적 링크라, **Debian 13 컨테이너에 Vulkan 드라이버만 깔고 이 폴더를 마운트하면 그대로 돈다.** ROCm/CUDA용 특수 이미지나 런타임은 필요 없고, iGPU는 `/dev/dri`만 넘기면 된다.
 ```sh
 # 1) 환경 이미지: Debian 13 + Vulkan 드라이버만 (한 번만. Dockerfile 파일 없이 표준입력으로)
 docker build -t sdxl-vulkan-env - <<'EOF'
